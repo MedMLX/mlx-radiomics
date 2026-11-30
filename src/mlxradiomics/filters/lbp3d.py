@@ -308,10 +308,12 @@ def lbp3d_images(
         sample_offsets = sample_offsets / mx.where(amplitude > 0, amplitude, 1)
         mean = sum_rows(sample_offsets) / samples.shape[1]
         centered = sample_offsets - mean[:, None]
-        # mx.square, not ``**``: eager float32 ``**`` is Metal ``pow``, not correctly
-        # rounded on every Apple GPU.
-        variance = sum_rows(mx.square(centered)) / samples.shape[1]
-        k = sum_rows(centered**4) / samples.shape[1] / mx.square(variance) - 3
+        # Multiply, not ``**``: eager float32 ``**`` is Metal ``pow``, not correctly
+        # rounded on every Apple GPU. Squaring the rounded square correlates the two
+        # moments' rounding, which largely cancels in the ratio.
+        squared = mx.square(centered)
+        variance = sum_rows(squared) / samples.shape[1]
+        k = sum_rows(mx.square(squared)) / samples.shape[1] / mx.square(variance) - 3
         margin = mx.abs(samples - original[:, None])
         bound = (
             64

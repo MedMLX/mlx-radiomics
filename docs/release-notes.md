@@ -2,15 +2,31 @@
 
 ## Unreleased
 
-### New
+## 1.3.0
 
-**Simoncelli and Riesz filters.** mlxradiomics now pins MLX 0.32.5, which fixes the batched Metal FFT that could write past its output buffer, so both filters, both Riesz bases and steered Riesz run. `FFT_AVAILABLE` and `FFT_DISABLED_REASON` are removed from `mlxradiomics.filters`.
+### Breaking changes
 
-**Moment invariants.** The new `momentinvariant` family adds ten 3D ROI features: five moments of the ROI shape and five of its intensity that do not change under translation, rotation or uniform scaling, as defined in PySERA. `mlxradiomics.FEATURES` now lists 200 names.
+**Remove checks for `FFT_AVAILABLE` and `FFT_DISABLED_REASON` before selecting Simoncelli or Riesz.** These constants are gone from `mlxradiomics.filters`. The package requires MLX 0.32.5, which supports both filters.
 
 ### Fixes
 
-**GLCM `Imc2` uses MLX's `expm1` directly.** MLX 0.32.5 corrects the GPU `expm1` argument reduction, so the four-step doubling workaround is gone. The worst relative error of `1 - exp(-y)` over `[0, 30]` drops from 2.8e-7 to 9.1e-8, which can change the last digit of `Imc2`.
+**GLCM `MCC` works above 3,964 gray levels.** The eigensolver now uses device memory when its scratch vectors exceed Metal's threadgroup memory.
+
+**`force2Ddimension` sets the LBP2D plane even when `force2D` is off.** LBP2D previously used axis 0 in this case. Use `LBP2DSettings.axis` to select the plane from Python.
+
+**Float32 moments and derived images use multiplication for integer powers.** This avoids rounding errors from Metal's power function in first-order, histogram and texture moments, LBP3D kurtosis, gradient magnitude, Square and Riesz. Affected results can change in their last digits.
+
+**GLCM `Imc2` uses the corrected GPU `expm1` in MLX 0.32.5.** Values can change in their last digits.
+
+### New
+
+**The `momentinvariant` family adds ten 3D ROI features.** Five describe shape and five describe intensity, using the moment invariants defined in PySERA. The feature catalog now has 200 names.
+
+**Extract ROI features for each connected lesion of a mask label.** Use `extract_lesions` for arrays or `extract_lesions_files` for files. Results are ordered largest first. Use `label_lesions` to get the corresponding label map.
+
+## 1.2.1
+
+**Simoncelli and Riesz filtering now runs.** 1.2.0 pinned MLX 0.32.4, whose batched Metal FFT can write past its output buffer, so it refused both filters with `ValueError`. 1.2.1 requires [MLX 0.32.5](https://github.com/ml-explore/mlx/releases/tag/v0.32.5), which fixes the FFT, and runs both Riesz bases and steered variants.
 
 ## 1.2.0
 
@@ -120,6 +136,3 @@ parameter files with IBSI conventions by default.
   report or maps; see the [runner guide](guide/runner.md).
 - **Figures.** The optional `viz` extra exports feature-map figures as
   PNG, PDF or SVG.
-
-The Simoncelli and Riesz filters are unavailable in this release; see
-[Limits](guide/limits.md).

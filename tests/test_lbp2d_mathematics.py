@@ -9,6 +9,7 @@ from numpy.typing import NDArray
 from radiomics_reference.real_images import hcc_background, hcc_patch
 
 from mlxradiomics.config.filtering import LBPMethod
+from mlxradiomics.config.parameters import parse_params
 from mlxradiomics.config.transforms import ImageType, LBP2DSettings, TransformSettings
 from mlxradiomics.filters.lbp2d import lbp2d
 from mlxradiomics.imaging.transforms import feature_images
@@ -235,3 +236,18 @@ def test_source_third_word_decides_cancellation_through_public_transform() -> No
         output = next(feature_images(mx.array(image.astype(np.float32)), (1.0, 1.0),
                                      options, source_tail=mx.array(tail)))
         assert float(np.asarray(output.image)[1, 1]) == expected
+
+
+def test_force2d_dimension_sets_the_lbp2d_plane_without_force2d() -> None:
+    # PyRadiomics reads force2Ddimension as the LBP2D plane whether or not force2D is set.
+    parsed = parse_params({"setting": {"force2Ddimension": 1}, "imageType": {"LBP2D": {}}}, ndim=3)
+    assert parsed.settings.force2d_axis is None
+    image, _, _ = hcc_patch((6, 7, 8))
+    volume = mx.array(image.astype(np.float32))
+    lbp = parsed.transforms.lbp2d
+    with mx.stream(mx.gpu):
+        output = next(feature_images(volume, (1.0, 1.0, 1.0), parsed.transforms))
+        on_axis = [np.asarray(lbp2d(volume, lbp.samples, lbp.radius, lbp.method, axis),
+                              dtype=np.float32) for axis in (0, 1)]
+    assert not np.array_equal(on_axis[0], on_axis[1])
+    np.testing.assert_array_equal(np.asarray(output.image, dtype=np.float32), on_axis[1])

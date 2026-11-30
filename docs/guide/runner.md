@@ -42,6 +42,8 @@ takes the arguments of `run`.
 | `scratch_dir` | system temp | Existing directory for voxel-mode scratch |
 | `max_scratch_mib` | none | Cap on voxel-mode scratch, checked before extraction and each batch. Requires `voxel=True`. Not a RAM cap |
 
+Paired NIfTI and Analyze inputs are rejected.
+
 ## Outputs
 
 | Mode | Files in `output_dir` |

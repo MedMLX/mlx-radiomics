@@ -28,7 +28,7 @@ model weights to download.
 ```bash
 uv venv --python 3.13
 source .venv/bin/activate
-uv pip install "mlxradiomics>=1.2.0"
+uv pip install "mlxradiomics>=1.3.0"
 ```
 
 | Extra | Adds |
@@ -108,7 +108,7 @@ Options are keyword-only:
 
 Extraction results expose `.features` and `.metadata`; exports expose `.report`,
 `.maps` and `.metadata`. The [Python guide](https://github.com/MedMLX/mlx-radiomics/blob/main/docs/guide/python-api.md)
-covers settings, streaming voxel batches and multi-case studies. The
+covers settings, per-lesion extraction, streaming voxel batches and multi-case studies. The
 [visualization guide](https://github.com/MedMLX/mlx-radiomics/blob/main/docs/guide/visualization.md)
 covers figure export.
 
@@ -133,10 +133,9 @@ featureClass:
   glcm: [Contrast, JointEntropy]
 ```
 
-| `imageType` keys | Status |
-| :--- | :--- |
-| `Original`, `Square`, `SquareRoot`, `Logarithm`, `Exponential`, `Gradient`, `Wavelet`, `LoG`, `LBP2D`, `LBP3D`, `Mean`, `Laws`, `Gabor`, `SeparableWavelet` | Supported |
-| `Simoncelli` (alias `NonseparableWavelet`), `Riesz` | Recognized but cannot run on this release; see [Limits](#limits) |
+`imageType` keys: `Original`, `Square`, `SquareRoot`, `Logarithm`, `Exponential`,
+`Gradient`, `Wavelet`, `LoG`, `LBP2D`, `LBP3D`, `Mean`, `Laws`, `Gabor`,
+`SeparableWavelet`, `Simoncelli` (alias `NonseparableWavelet`) and `Riesz`.
 
 See [parameter files](https://github.com/MedMLX/mlx-radiomics/blob/main/docs/guide/parameters.md) for filter options and
 [conventions](https://github.com/MedMLX/mlx-radiomics/blob/main/docs/guide/python-api.md#conventions) for definition settings.
@@ -224,9 +223,7 @@ for all arguments, report fields, geometry and error handling.
 - Detached inputs such as `.nhdr` require a new output directory, even with
   `overwrite=True`.
 
-See [limits](https://github.com/MedMLX/mlx-radiomics/blob/main/docs/guide/limits.md)
-for filter requirements and supported inputs, and the
-[environment guide](https://github.com/MedMLX/mlx-radiomics/blob/main/environment/README.md)
+See the [environment guide](https://github.com/MedMLX/mlx-radiomics/blob/main/environment/README.md)
 for development.
 
 ## License

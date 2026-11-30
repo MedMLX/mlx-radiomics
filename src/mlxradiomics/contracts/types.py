@@ -148,6 +148,7 @@ class TransformPayload(TypedDict):
     lbp2d_radius: float
     lbp2d_samples: int
     lbp2d_method: str
+    lbp2d_axis: int
     lbp3d_levels: int
     lbp3d_radius: float
     lbp3d_subdivision: int

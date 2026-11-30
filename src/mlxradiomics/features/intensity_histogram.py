@@ -184,16 +184,18 @@ def histogram_statistics(
         mean_scaled = mean_offset / amplitude_scale
         centered = scaled - mean_scaled[:, None]
         if requested & {"Variance", "Skewness", "Kurtosis", "CoefficientOfVariation"}:
-            # mx.square, not ``**``: eager float32 ``**`` is Metal ``pow``, not correctly
-            # rounded on every Apple GPU.
-            second = sum_rows(counts_f * mx.square(centered)) / total_f
+            # Multiply, not ``**``: eager float32 ``**`` is Metal ``pow``, not correctly
+            # rounded on every Apple GPU. The higher powers reuse the rounded square, so
+            # its rounding largely cancels in the standardized ratios.
+            squared = mx.square(centered)
+            second = sum_rows(counts_f * squared) / total_f
             if "Variance" in requested:
                 output["Variance"] = (second * amplitude) * amplitude
             if "Skewness" in requested:
-                third = sum_rows(counts_f * centered**3) / total_f
+                third = sum_rows(counts_f * (centered * squared)) / total_f
                 output["Skewness"] = mx.where(second > 0, third / (second * mx.sqrt(second)), 0)
             if "Kurtosis" in requested:
-                fourth = sum_rows(counts_f * centered**4) / total_f
+                fourth = sum_rows(counts_f * mx.square(squared)) / total_f
                 output["Kurtosis"] = mx.where(second > 0, fourth / mx.square(second) - 3, 0)
             if "CoefficientOfVariation" in requested:
                 assert mean is not None

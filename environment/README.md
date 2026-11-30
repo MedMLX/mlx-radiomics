@@ -34,8 +34,7 @@ the IBSI 1 workbook checksum, and runs both benchmarks. The Make target reuses
 the cached files offline. The runner checks the IBSI 1 digital phantom and CT
 configurations A–E, plus IBSI 2 phantom maps and CT feature values. It prints
 any tolerance failures and exits nonzero. Simoncelli uses the centered Fourier
-grid and runs when the installed MLX version supports the required FFT. The
-runner reports FFT-gated cases in the totals.
+grid.
 
 ## Source layout
 

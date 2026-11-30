@@ -22,6 +22,9 @@ modules
 .. autofunction:: extract_files
 .. autofunction:: export
 .. autofunction:: export_files
+.. autofunction:: extract_lesions
+.. autofunction:: extract_lesions_files
+.. autofunction:: label_lesions
 ```
 
 ## Results
@@ -33,6 +36,9 @@ modules
    :no-members:
 
 .. autoclass:: MapExport
+   :no-members:
+
+.. autoclass:: Lesion
    :no-members:
 
 .. autoclass:: VoxelSink

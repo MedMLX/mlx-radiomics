@@ -9,6 +9,7 @@ from decimal import ROUND_DOWN, Decimal
 from importlib.metadata import version
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import NamedTuple
 from urllib.request import urlopen
 from xml.etree import ElementTree
 from zipfile import ZipFile
@@ -22,6 +23,7 @@ from mlxradiomics.config.filtering import (
     FourierGrid,
     LogKernel,
     OrientationPooling,
+    RieszBase,
 )
 from mlxradiomics.config.settings import DirectionalAggregation, MatrixAggregation
 from mlxradiomics.config.spatial import IbsiInterpolation, ImageSettings, Interpolator
@@ -31,6 +33,7 @@ from mlxradiomics.config.transforms import (
     LawsSettings,
     LoGSettings,
     MeanSettings,
+    RieszSettings,
     SeparableWaveletSettings,
     SimoncelliSettings,
     TransformSettings,
@@ -76,24 +79,53 @@ _MIRROR = FilterPadding.MIRROR
 _AVERAGE = OrientationPooling.AVERAGE
 
 
+class Comparison(NamedTuple):
+    """One scalar comparison or the maximum voxel error of one response map."""
+
+    study: str
+    case: str
+    measurement: str
+    reference_value: Decimal | None
+    computed_value: Decimal | None
+    reference_range: float | None
+    published_tolerance: Decimal | float
+    absolute_error: Decimal | float | None
+    scored_error: Decimal | float | None
+    scoring_increment: Decimal | None
+    scoring: str
+    within_published_tolerance: bool
+    passed: bool
+
+
 @dataclass(frozen=True)
 class Reference:
     tag: str
     value: Decimal
     tolerance: Decimal
 
-    def check(self, actual: float, case: str, *, workbook: bool = False) -> int:
-        if math.isfinite(actual):
-            error = abs(Decimal(str(actual)) - self.value)
-            if workbook:
-                # Column H truncates the absolute difference to the precision of
-                # three significant digits of the reference, with a unit step at zero.
-                step = Decimal(1).scaleb(self.value.adjusted() - 2) if self.value else Decimal(1)
-                error = error.quantize(step, rounding=ROUND_DOWN)
-            if error <= self.tolerance:
-                return 0
-        print(f"FAIL {case} {self.tag}: {actual} vs {self.value} ± {self.tolerance}")
-        return 1
+    def check(
+        self, actual: float, case: str, study: str, report: list[Comparison], *,
+        workbook: bool = False,
+    ) -> int:
+        """Score a scalar and retain its unrounded error for direct comparison."""
+        computed = Decimal(str(actual))
+        error = abs(computed - self.value) if computed.is_finite() else None
+        scored_error = error
+        step = None
+        if workbook and error is not None:
+            # Column H truncates the absolute difference at the reference's third
+            # significant digit, with a unit step at zero.
+            step = Decimal(1).scaleb(self.value.adjusted() - 2) if self.value else Decimal(1)
+            scored_error = error.quantize(step, rounding=ROUND_DOWN)
+        passed = scored_error is not None and scored_error <= self.tolerance
+        report.append(Comparison(
+            study, case, self.tag, self.value, computed, None, self.tolerance, error, scored_error,
+            step, "workbook_truncated_error" if workbook else "absolute_error",
+            error is not None and error <= self.tolerance, passed,
+        ))
+        if not passed:
+            print(f"FAIL {case} {self.tag}: {actual} vs {self.value} ± {self.tolerance}")
+        return int(not passed)
 
 
 def workbook_rows(path: Path, sheet: int) -> tuple[list[Reference], list[Reference]]:
@@ -174,6 +206,7 @@ def roi_diagnostics(
 
 def check_diagnostics(
     source: Path, settings: Settings, options: ImageSettings, rows: list[Reference], case: str,
+    report: list[Comparison],
 ) -> int:
     metrics: dict[str, float] = {}
     original = load_image_pair(source / _IMAGE, source / _MASK,
@@ -187,10 +220,11 @@ def check_diagnostics(
         interpolated.image.array, interpolated.mask.array, settings, voxel=False,
     )
     roi_diagnostics(metrics, prepared.image, prepared.shape_roi, prepared.roi, "reseg_roi")
-    return sum(row.check(metrics[row.tag], case, workbook=True) for row in rows)
+    return sum(row.check(metrics[row.tag], case, "IBSI 1 diagnostics", report, workbook=True)
+               for row in rows)
 
 
-def chapter_one(root: Path) -> int:
+def chapter_one(root: Path, report: list[Comparison]) -> int:
     failures = 0
     for sheet, (case, (base, spacing, expected)) in enumerate(_CONFIGS.items(), start=1):
         rows, diagnostics = workbook_rows(root / "workbook.xlsx", sheet)
@@ -211,9 +245,10 @@ def chapter_one(root: Path) -> int:
             result = extract_files(source / _IMAGE, source / _MASK,
                                    settings=settings, image_settings=options)
             case_failures += sum(row.check(result.features[f"original_{feature}"], case,
-                                           workbook=True) for row, feature in group)
+                                           "IBSI 1 features", report, workbook=True)
+                                 for row, feature in group)
         if diagnostics:
-            case_failures += check_diagnostics(source, base, options, diagnostics, case)
+            case_failures += check_diagnostics(source, base, options, diagnostics, case, report)
         print(f"IBSI 1 {case}: {len(rows)} features, {len(diagnostics)} diagnostics, "
               f"{case_failures} failures", flush=True)
         failures += case_failures
@@ -295,6 +330,19 @@ def map_cases() -> list[tuple[str, str, TransformSettings]]:
             image_types=(ImageType.SIMONCELLI,),
             simoncelli=SimoncelliSettings(levels=(level,), grid=FourierGrid.CENTERED),
         )))
+    for key, phantom, order in (("9_a", "impulse", (1, 0, 0)), ("9_b_1", "sphere", (0, 2, 0))):
+        result.append((key, phantom, TransformSettings(
+            image_types=(ImageType.RIESZ,), riesz=RieszSettings(
+                orders=(order,), log_sigma=(3.0,), padding=_ZERO, grid=FourierGrid.CENTERED,
+            ),
+        )))
+    # The Simoncelli-based Riesz reference uses a periodic full-image transform.
+    result.append(("10_b_1", "pattern_1", TransformSettings(
+        image_types=(ImageType.RIESZ,), riesz=RieszSettings(
+            base=RieszBase.SIMONCELLI, orders=((0, 2, 0),), simoncelli_levels=(1,),
+            padding=FilterPadding.PERIODIC, grid=FourierGrid.CENTERED,
+        ),
+    )))
     return result
 
 
@@ -306,7 +354,9 @@ def map_input(phantom: str) -> Path:
     return Path(f"ibsi_2_digital_phantom/nifti/{phantom}/image/{phantom}.nii.gz")
 
 
-def check_maps(root: Path, cases: list[tuple[str, str, TransformSettings]]) -> int:
+def check_maps(
+    root: Path, cases: list[tuple[str, str, TransformSettings]], report: list[Comparison],
+) -> int:
     checked = failures = 0
     for case, phantom, settings in cases:
         image = read_image(root / map_input(phantom))
@@ -318,8 +368,14 @@ def check_maps(root: Path, cases: list[tuple[str, str, TransformSettings]]) -> i
         if values.shape != reference.shape:
             raise ValueError(f"{case}: response shape {values.shape} vs {reference.shape}")
         error = float(np.max(np.abs(values - reference)))
-        tol = 0.01 * float(np.ptp(reference))
-        if not math.isfinite(error) or error > tol:
+        reference_range = float(np.ptp(reference))
+        tol = 0.01 * reference_range
+        passed = math.isfinite(error) and error <= tol
+        report.append(Comparison(
+            "IBSI 2 response maps", case, "maximum voxel error", None, None, reference_range,
+            tol, error, error, None, "maximum_absolute_voxel_error", passed, passed,
+        ))
+        if not passed:
             print(f"FAIL IBSI 2 map {case}: max error {error} exceeds {tol}")
             failures += 1
         checked += 1
@@ -357,7 +413,7 @@ def ct_filters(planar: bool) -> tuple[TransformSettings, ...]:
     )
 
 
-def check_filtered_ct(root: Path) -> int:
+def check_filtered_ct(root: Path, report: list[Comparison]) -> int:
     cases: dict[str, list[Reference]] = {}
     with (root / _FILTER_TABLE).open(newline="") as handle:
         for row in csv.DictReader(handle, delimiter=";"):
@@ -384,7 +440,7 @@ def check_filtered_ct(root: Path) -> int:
             )
             for row, feature in zip(rows, features, strict=True):
                 value, = (v for key, v in result.features.items() if key.endswith(f"_{feature}"))
-                failures += row.check(value, f"IBSI 2 CT {case}")
+                failures += row.check(value, case, "IBSI 2 CT features", report)
             checked += len(rows)
     print(f"IBSI 2 chest CT: {checked} features, {failures} failures",
           flush=True)
@@ -416,13 +472,24 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", type=Path, required=True, help="IBSI dataset cache directory")
     parser.add_argument("--download", action="store_true", help="fetch missing pinned input files")
+    parser.add_argument("--report", type=Path, help="write comparison values and verdicts to CSV")
     args = parser.parse_args()
     root = Path(args.data)
     cases = map_cases()
+    if len({case for case, _, _ in cases}) != 33:
+        raise ValueError("Expected 33 distinct IBSI 2 response maps")
     if args.download:
         download(root, cases)
     print(f"MLX {version('mlx')} on {mx.device_info(mx.gpu)['device_name']}", flush=True)
-    return int(bool(chapter_one(root) + check_maps(root, cases) + check_filtered_ct(root)))
+    report: list[Comparison] = []
+    failures = (chapter_one(root, report) + check_maps(root, cases, report)
+                + check_filtered_ct(root, report))
+    if args.report is not None:
+        with args.report.open("w", newline="") as handle:
+            writer = csv.writer(handle, lineterminator="\n")
+            writer.writerow(Comparison._fields)
+            writer.writerows(report)
+    return int(bool(failures))
 
 
 if __name__ == "__main__":

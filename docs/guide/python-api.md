@@ -1,6 +1,6 @@
 # Python API
 
-Four functions cover arrays and files, in memory and on disk. They share one
+These functions cover arrays and files, in memory and on disk. They share one
 settings and result contract.
 
 | Operation | Arrays | NIfTI/NRRD files | Result |
@@ -8,6 +8,7 @@ settings and result contract.
 | ROI features | `extract(image, mask)` | `extract_files(image_path, mask_path)` | `Result[float]` |
 | Voxel maps in memory | `extract(image, mask, mode="voxel")` | `extract_files(image_path, mask_path, mode="voxel")` | `Result[NDArray[np.float64]]` |
 | Voxel maps on disk | `export(image, mask, output_dir)` | `export_files(image_path, mask_path, output_dir)` | `MapExport(report, maps, metadata)` |
+| ROI features per connected lesion | `extract_lesions(image, mask)` | `extract_lesions_files(image_path, mask_path)` | `tuple[Lesion, ...]` |
 
 All options are keyword-only.
 
@@ -51,8 +52,11 @@ selects the value type for static type checkers as well as at runtime. In-memory
 maps are float64 NumPy arrays holding float32 results, zero outside the ROI.
 Pass `map_dtype="float32"` to `extract` or `extract_files` to retain float32 maps
 using half the storage, with the same values, special values and background.
-Saved NIfTI maps are float32. The float64 container does not increase calculation
-precision. Use export or streaming for large images instead of retaining all maps.
+Feature arithmetic uses float32 on Metal, and binning uses float64 on the host.
+Undefined values are NaN, and float32 overflow yields infinity. Ill-conditioned
+calculations raise a precision error when float32 cannot resolve the result.
+Saved NIfTI maps are float32. Read them with NiBabel to preserve stored NaNs.
+Use export or streaming for large images instead of retaining all maps.
 
 ## Geometry
 
@@ -77,8 +81,8 @@ voxel_names = list_features(mode="voxel", ndim=3)
 dimension; it does not change the 93-feature default. Unknown family names raise
 `ValueError`. Shape, local intensity and moment invariants are excluded from voxel
 selections; 3-D discovery excludes `shape2D` because its 3-D use requires a single
-slice and explicit `force2d_axis`. Inspect the returned names before using a large
-selection.
+slice and explicit `force2d_axis`. Voxel extraction requires at least two ROI
+voxels.
 
 `export` and `export_files` always write voxel maps, not ROI scalar reports.
 Use `mlxradiomics.medmlx.run` for ROI JSON/CSV, or consume `Result.features` in
@@ -178,6 +182,32 @@ returned `.features` is empty; `.metadata` still holds validity counts. To own
 resources per derived image, pass `sink_factory=`: a callable that takes the image
 name and returns a context manager yielding a sink. Supply at most one of `sink`
 and `sink_factory`.
+
+## Connected lesions
+
+A mask label can hold several separate lesions. `extract_lesions` and
+`extract_lesions_files` split the label into connected lesions and extract each one as
+its own ROI:
+
+```python
+from mlxradiomics import extract_lesions_files
+
+lesions = extract_lesions_files(
+    "image.nii.gz", "mask.nii.gz", settings=settings, min_voxels=10, max_lesions=5,
+)
+for lesion in lesions:
+    lesion.index, lesion.voxels  # 1 is the largest lesion; size in voxels
+    lesion.lower, lesion.upper   # array index bounds per axis, upper exclusive
+    lesion.result.features["original_firstorder_Mean"]
+```
+
+Voxels that touch by a face, an edge or a corner belong to one lesion, as in PySERA.
+Lesions are ordered by voxel count, largest first. `min_voxels` drops smaller lesions,
+then `max_lesions` keeps the largest ones. Each `lesion.result` is the `Result` that
+`extract` returns for a mask holding only that lesion. The file function splits the label
+on the processed grid, after any resampling. Both functions return ROI features. For
+voxel maps of one lesion, number the lesions with `label_lesions(mask)` and pass that map
+as the mask with `Settings(label=k)`.
 
 ## Multi-case studies
 

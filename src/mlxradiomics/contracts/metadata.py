@@ -90,6 +90,7 @@ def transform_payload(options: TransformSettings) -> TransformPayload:
         "lbp2d_radius": options.lbp2d.radius,
         "lbp2d_samples": options.lbp2d.samples,
         "lbp2d_method": options.lbp2d.method,
+        "lbp2d_axis": options.lbp2d.axis,
         "lbp3d_levels": options.lbp3d.levels,
         "lbp3d_radius": options.lbp3d.radius,
         "lbp3d_subdivision": options.lbp3d.subdivision,

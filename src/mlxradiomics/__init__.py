@@ -3,6 +3,8 @@
 ``extract`` and ``export`` accept aligned NumPy arrays. Their ``*_files``
 counterparts read NIfTI/NRRD image and mask files and preserve physical geometry.
 Both extraction routes return ``Result``; both exporters return ``MapExport``.
+``extract_lesions`` and ``extract_lesions_files`` return one ``Lesion`` per connected
+lesion of the mask label.
 
 Importing or listing this namespace does not initialize MLX or SimpleITK.
 Low-level image/filter operations live in their respective modules; MedMLX and
@@ -24,15 +26,19 @@ if TYPE_CHECKING:
     from mlxradiomics.config.spatial import Interpolator as Interpolator
     from mlxradiomics.config.transforms import ImageType as ImageType
     from mlxradiomics.config.transforms import TransformSettings as TransformSettings
+    from mlxradiomics.contracts.results import Lesion as Lesion
     from mlxradiomics.contracts.results import MapExport as MapExport
     from mlxradiomics.contracts.results import Result as Result
     from mlxradiomics.contracts.types import VoxelSink as VoxelSink
     from mlxradiomics.contracts.types import VoxelSinkFactory as VoxelSinkFactory
+    from mlxradiomics.imaging.lesions import label_lesions as label_lesions
     from mlxradiomics.medmlx import run as run
     from mlxradiomics.workflows.exporting import export as export
     from mlxradiomics.workflows.exporting import export_files as export_files
     from mlxradiomics.workflows.extraction import extract as extract
     from mlxradiomics.workflows.extraction import extract_files as extract_files
+    from mlxradiomics.workflows.lesions import extract_lesions as extract_lesions
+    from mlxradiomics.workflows.lesions import extract_lesions_files as extract_lesions_files
 
 __version__ = version("mlxradiomics")
 
@@ -42,6 +48,7 @@ __all__ = [
     "ImageSettings",
     "ImageType",
     "Interpolator",
+    "Lesion",
     "MapExport",
     "Result",
     "Settings",
@@ -53,6 +60,9 @@ __all__ = [
     "export_files",
     "extract",
     "extract_files",
+    "extract_lesions",
+    "extract_lesions_files",
+    "label_lesions",
     "list_features",
     "run",
 ]
@@ -64,11 +74,15 @@ _EXPORT_MODULES = {
     "Interpolator": "config.spatial",
     "IbsiInterpolation": "config.spatial",
     "Result": "contracts.results",
+    "Lesion": "contracts.results",
     "MapExport": "contracts.results",
     "VoxelSink": "contracts.types",
     "VoxelSinkFactory": "contracts.types",
     "extract": "workflows.extraction",
     "extract_files": "workflows.extraction",
+    "extract_lesions": "workflows.lesions",
+    "extract_lesions_files": "workflows.lesions",
+    "label_lesions": "imaging.lesions",
     "export": "workflows.exporting",
     "export_files": "workflows.exporting",
     "run": "medmlx",

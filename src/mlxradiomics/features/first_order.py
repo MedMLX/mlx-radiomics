@@ -352,7 +352,10 @@ class _FirstOrderTerms:
     def skewness(self) -> mx.array:
         """Skewness; 0 (default) or NaN for zero-variance rows."""
         second = self.second
-        third = _sum_rows(self.centered[1]**3) / self.count
+        centered = self.centered[1]
+        # Multiply, not ``**``: eager float32 ``**`` is Metal ``pow``, which is not
+        # correctly rounded.
+        third = _sum_rows(centered * mx.square(centered)) / self.count
         constant = 0 if self.zero_variance_moments == "zero" else float("nan")
         return mx.where(second > 0, third / (second * mx.sqrt(second)), constant)
 
@@ -363,7 +366,10 @@ class _FirstOrderTerms:
         Zero-variance rows give 0 (default) or NaN.
         """
         second = self.second
-        fourth = _sum_rows(self.centered[1]**4) / self.count
+        # Eager ``**4`` is biased high. Squaring the rounded square that ``second`` sums
+        # correlates the two moments' rounding, which cancels in the ratio better than
+        # c**2 * c * c does.
+        fourth = _sum_rows(mx.square(mx.square(self.centered[1]))) / self.count
         constant = 0 if self.zero_variance_moments == "zero" else float("nan")
         offset = 3 if self.kurtosis_convention == "excess" else 0
         return mx.where(second > 0, fourth / mx.square(second) - offset, constant)

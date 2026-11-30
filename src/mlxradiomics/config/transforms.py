@@ -134,14 +134,19 @@ class LBP2DSettings:
         radius: LBP2D sampling-circle radius in voxels.
         samples: Number of LBP2D sample points, 1 to 24.
         method: LBP2D coding method.
+        axis: NumPy slice axis of LBP2D on a 3-D image when ``force2d_axis`` is unset,
+            as PyRadiomics ``force2Ddimension``.
     """
 
     radius: float = 1.0
     samples: int = 8
     method: LBPMethod = LBPMethod.UNIFORM
+    axis: int = 0
 
     def __post_init__(self) -> None:
         """Reject option values outside the documented ranges with ``ValueError``."""
+        if type(self.axis) is not int or self.axis not in (0, 1, 2):
+            raise ValueError("lbp2d axis must be 0, 1 or 2")
         if type(self.method) is not LBPMethod:
             raise ValueError("lbp2d_method must be a typed LBPMethod")
         if type(self.samples) is not int or not 1 <= self.samples <= 24:

@@ -65,7 +65,8 @@ Names are `momentinvariant_Shape<suffix>` and `momentinvariant_Intensity<suffix>
 as `momentinvariant_ShapeI1`. Moments use physical coordinates, so anisotropic spacing
 is honored. PySERA uses voxel indices, and the two agree on an isotropic grid. On an HCC
 tumor at 1 mm spacing, all ten values match PySERA 2.1.5 within 5e-8 relative. PySERA
-reports each connected lesion of a mask separately, and here the whole mask is one ROI.
+reports each connected lesion of a mask separately; use
+{func}`~mlxradiomics.extract_lesions` for per-lesion values.
 Like shape, the family is computed once on the original image.
 
 ## Select families in Python

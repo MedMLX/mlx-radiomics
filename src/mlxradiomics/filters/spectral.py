@@ -225,9 +225,11 @@ def riesz_multiplier(
     safe_norm = mx.sqrt(mx.where(nonzero, squared, mx.ones_like(squared)))
     directions = [values / safe_norm for values in grids]
     magnitude = mx.ones(shape, dtype=mx.float32)
+    # One rounded product per factor: eager float32 ``**`` is Metal ``pow``, which is
+    # not correctly rounded.
     for values, power in zip(directions, order, strict=True):
-        if power:
-            magnitude = magnitude * values ** power
+        for _ in range(power):
+            magnitude = magnitude * values
     denominator = 1
     for power in order:
         denominator *= factorial(power)

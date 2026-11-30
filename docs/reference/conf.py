@@ -111,7 +111,7 @@ def _load_runtime_without_metal() -> None:
     The runtime module refuses hosts without Apple Silicon Metal when imported, and
     every Metal-using module imports ``mx`` from it. Patching only that host check
     lets autodoc read signatures and docstrings on any builder; no kernel can run.
-    ``array`` and ``Dtype`` become plain classes because annotations such as
+    ``array`` and ``Dtype`` become classes because annotations such as
     ``mx.array | None`` are evaluated at import and mock instances cannot form unions.
     """
     from unittest import mock
@@ -121,8 +121,16 @@ def _load_runtime_without_metal() -> None:
     with mock_modules(["mlx"]):
         import mlx.core
 
-        for name in ("array", "Dtype"):
-            setattr(mlx.core, name, type(name, (), {"__module__": "mlx.core"}))
+        class array:
+            """Accept scalar sentinels constructed when feature modules are imported."""
+
+            __module__ = "mlx.core"
+
+            def __init__(self, _value: object, /) -> None:
+                pass
+
+        mlx.core.array = array
+        mlx.core.Dtype = type("Dtype", (), {"__module__": "mlx.core"})
 
         with (
             mock.patch("platform.system", return_value="Darwin"),

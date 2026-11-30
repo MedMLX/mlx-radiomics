@@ -429,6 +429,14 @@ def _integer_fixed_width_bins(
     return integers, (lower, upper)
 
 
+def validate_pair(image: HostArray, mask: HostArray) -> None:
+    """Reject an image and mask that are not one nonempty 2D or 3D grid of supported dtypes."""
+    if image.ndim not in (2, 3) or image.shape != mask.shape or any(s == 0 for s in image.shape):
+        raise ValueError("image and mask must share a nonempty 2D or 3D array shape")
+    if image.dtype.kind not in "iuf" or mask.dtype.kind not in "biu":
+        raise ValueError("image must be real numeric and mask must contain integer labels")
+
+
 def prepare_sampled_input(
     image: HostArray, mask: HostArray, settings: Settings, *, voxel: bool,
 ) -> tuple[PreparedInput, NDArray[np.float64]]:
@@ -450,10 +458,7 @@ def prepare_sampled_input(
             are non-finite.
     """
     image, mask = np.asarray(image), np.asarray(mask)
-    if image.ndim not in (2, 3) or image.shape != mask.shape or any(s == 0 for s in image.shape):
-        raise ValueError("image and mask must share a nonempty 2D or 3D array shape")
-    if image.dtype.kind not in "iuf" or mask.dtype.kind not in "biu":
-        raise ValueError("image must be real numeric and mask must contain integer labels")
+    validate_pair(image, mask)
     settings.validate(image.ndim)
     values = normalize_values(image, settings) if settings.normalize else _admit_source(image)
     roi = mask == settings.label

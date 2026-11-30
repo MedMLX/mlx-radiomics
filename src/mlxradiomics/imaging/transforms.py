@@ -543,7 +543,7 @@ def feature_images(
             length is checked here; finite positive values are a caller precondition.
         options: Image types and their parameters.
         force2d_axis: Axis excluded from wavelet filtering, and the slice axis for LBP2D of a
-            3-D image (the first axis when None). Direct callers must supply a valid axis;
+            3-D image (``options.lbp2d.axis`` when None). Direct callers must supply a valid axis;
             ``extract`` validates it through ``Settings``.
         mask: Boolean ROI mask; required for LBP3D, which is computed only inside it.
         source_dtype: dtype of the original image (default ``image.dtype``). LBP3D uses
@@ -624,7 +624,7 @@ def _feature_images(
                 options.lbp2d.samples,
                 options.lbp2d.radius,
                 options.lbp2d.method,
-                force2d_axis or 0,
+                options.lbp2d.axis if force2d_axis is None else force2d_axis,
                 source_residual,
                 source_tail,
             )
@@ -758,7 +758,10 @@ def _feature_images(
                 raise ValueError(f"the {kind} transform is undefined for all-zero images")
         values = {
             ImageType.ORIGINAL: lambda: image,
-            ImageType.SQUARE: lambda: (image / mx.sqrt(maximum)) ** 2,
+            # |x / M| <= 1, so x**2 / M rounds twice and never overflows; (x / sqrt(M))**2
+            # put one rounded sqrt(M) into every voxel. The quotient flushes only for
+            # M > 2**126, where it loses outputs below 2**-124.
+            ImageType.SQUARE: lambda: (image / maximum) * image,
             # Arrange each definition so representable outputs do not require products
             # outside float32 range. Power also preserves the exponential endpoint M^1.
             ImageType.SQUARE_ROOT: lambda: (

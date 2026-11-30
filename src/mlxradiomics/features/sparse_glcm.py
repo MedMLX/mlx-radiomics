@@ -93,7 +93,9 @@ def _row_statistics(
     )
     all_values = {
         "Autocorrelation": reduce(p * i.astype(mx.float32) * j.astype(mx.float32)),
-        "ClusterProminence": reduce(p * cluster**4),
+        # Eager ``**4`` is Metal ``pow``, biased high; mx.compile gives the dense path
+        # this same square of a square.
+        "ClusterProminence": reduce(p * mx.square(mx.square(cluster))),
         "ClusterShade": cluster_shade(sums.astype(mx.int64)[None, :], total[None], mx.float32)[0],
         "ClusterTendency": reduce(p * mx.square(cluster)),
         "Contrast": reduce(p * mx.square(delta)),

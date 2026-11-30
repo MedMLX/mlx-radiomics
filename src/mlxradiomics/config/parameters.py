@@ -300,11 +300,15 @@ def _transforms(params: Mapping[str, object]) -> TransformSettings:
 def _with_gradient_and_lbp(
     options: TransformSettings, setting: Mapping[str, object],
 ) -> TransformSettings:
-    """Apply gradient-spacing and LBP2D/LBP3D keys from ``setting``."""
+    """Apply gradient-spacing and LBP2D/LBP3D keys from ``setting``.
+
+    ``force2Ddimension`` sets the LBP2D plane whether or not ``force2D`` is set.
+    """
     gradient = options.gradient.use_spacing
     radius2d = options.lbp2d.radius
     samples2d = options.lbp2d.samples
     method2d = options.lbp2d.method
+    axis2d = options.lbp2d.axis
     levels3d = options.lbp3d.levels
     radius3d = options.lbp3d.radius
     subdivision3d = options.lbp3d.subdivision
@@ -320,6 +324,10 @@ def _with_gradient_and_lbp(
             values = ", ".join(sorted(_LBP_METHODS))
             raise ValueError(f"setting 'lbp2DMethod' must be one of {values}")
         method2d = _LBP_METHODS[method]
+    if "force2Ddimension" in setting:
+        axis2d = require_int(setting["force2Ddimension"], "force2Ddimension")
+        if axis2d not in (0, 1, 2):
+            raise ValueError("setting 'force2Ddimension' must be 0, 1 or 2")
     if "lbp3DLevels" in setting:
         levels3d = require_int(setting["lbp3DLevels"], "lbp3DLevels")
     if "lbp3DIcosphereRadius" in setting:
@@ -332,7 +340,7 @@ def _with_gradient_and_lbp(
         options,
         gradient=dataclasses.replace(options.gradient, use_spacing=gradient),
         lbp2d=dataclasses.replace(
-            options.lbp2d, radius=radius2d, samples=samples2d, method=method2d
+            options.lbp2d, radius=radius2d, samples=samples2d, method=method2d, axis=axis2d
         ),
         lbp3d=dataclasses.replace(
             options.lbp3d, levels=levels3d, radius=radius3d, subdivision=subdivision3d
