@@ -61,13 +61,16 @@ def test_ngtdm_uniform_lattice_matches_closed_form_across_tiles(batch: int) -> N
         )
 
 
-def test_ngtdm_contrast_normalizes_beyond_int32_level_pairs() -> None:
-    # 46,342 occupied levels make Ng*(Ng-1) exceed 2**31 - 1. Unit counts and unit
-    # difference sums at consecutive levels give Contrast (K + 1) / (6 K).
-    count = 46_342
-    n = np.ones((1, count), dtype=np.int32)
+@pytest.mark.parametrize("count", [46_341, 46_342, 50_001])
+@pytest.mark.parametrize("step", [1, 2, 3])
+def test_ngtdm_contrast_normalizes_across_int32_level_pair_boundary(count: int, step: int) -> None:
+    # Ng*(Ng-1) crosses 2**31 - 1 between 46,341 and 46,342 levels. With unit
+    # counts and difference sums, the variance of equally spaced levels gives
+    # Contrast = step**2 * (K + 1) / (6 K).
+    n = np.zeros((1, (count - 1) * step + 1), dtype=np.int32)
+    n[:, ::step] = 1
     result = ngtdm_statistics(mx.array(n), mx.array(n.astype(np.float32)), ("Contrast",))
     np.testing.assert_allclose(
-        np.asarray(result["Contrast"], dtype=np.float32), [(count + 1) / (6 * count)],
+        np.asarray(result["Contrast"], dtype=np.float32), [step**2 * (count + 1) / (6 * count)],
         rtol=2e-6, atol=0,
     )
