@@ -86,13 +86,27 @@ def output_lock(directory: Path) -> Generator[None]:
         os.close(descriptor)
 
 
+def _file_identity(path: Path) -> tuple[int, int]:
+    """Identify the existing file across hard links and case variants."""
+    info = path.stat()
+    return info.st_dev, info.st_ino
+
+
 def reject_input_aliases(outputs: tuple[Path, ...], inputs: tuple[Path, ...]) -> None:
     """Refuse output paths resolving to, or hard-linked to, an input file."""
+    if not outputs or not inputs:
+        return
+    paths = {source.resolve() for source in inputs}
+    identities: set[tuple[int, int]] | None = None
     for output in outputs:
-        for source in inputs:
-            if output.resolve() == source.resolve() or (
-                output.exists() and output.samefile(source)
-            ):
+        if output.resolve() in paths:
+            raise InvalidInputError(f"output aliases an input: {output}")
+        if output.exists():
+            # A new destination has no inode to compare. Index input inodes
+            # only when an existing output needs the hard-link check.
+            if identities is None:
+                identities = {_file_identity(source) for source in inputs}
+            if _file_identity(output) in identities:
                 raise InvalidInputError(f"output aliases an input: {output}")
 
 
@@ -106,8 +120,7 @@ def reject_output_aliases(outputs: tuple[Path, ...]) -> None:
             raise InvalidInputError(f"output aliases another output: {output}")
         resolved.add(path)
         if output.exists():
-            info = output.stat()
-            identity = (info.st_dev, info.st_ino)
+            identity = _file_identity(output)
             if identity in identities:
                 raise InvalidInputError(f"output aliases another output: {output}")
             identities.add(identity)

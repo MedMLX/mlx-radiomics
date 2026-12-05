@@ -261,24 +261,38 @@ def test_study_classifies_shared_malformed_params_yaml(tmp_path: Path) -> None:
                for outcome in outcomes)
 
 
-@pytest.mark.parametrize("alias", ["path", "hardlink"])
-def test_study_preserves_future_case_input_in_earlier_output_directory(
-    tmp_path: Path, alias: str,
+@pytest.mark.parametrize("alias", ["path", "hardlink", "symlink"])
+@pytest.mark.parametrize("role", ["image_path", "mask_path", "params_path"])
+def test_study_validates_all_sources_before_replacing_any_output(
+    tmp_path: Path, alias: str, role: str,
 ) -> None:
     cases = [_case(tmp_path / "inputs", "case-a", 0), _case(tmp_path / "inputs", "case-b", 20)]
-    future_input = (
-        tmp_path / "out" / "case-a" / "label-1" / "maps" / "original_firstorder_Mean.nii.gz"
-    )
-    future_input.parent.mkdir(parents=True)
-    original = Path(cases[1]["image_path"]).read_bytes()
+    first_output = tmp_path / "out" / "case-a" / "label-1"
+    first_output.mkdir(parents=True)
+    existing = first_output / "features.json"
+    existing.write_bytes(b"previous results")
+    if role == "params_path":
+        source = tmp_path / "params.yaml"
+        source.write_text("featureClass:\n  firstorder: [Mean]\n")
+    else:
+        source = Path(cases[1][role])
+    alias_path = first_output / source.name
+    original = source.read_bytes()
     if alias == "hardlink":
-        future_input.hardlink_to(cases[1]["image_path"])
+        alias_path.hardlink_to(source)
+        message = "output aliases an input"
+    elif alias == "symlink":
+        alias_path.symlink_to(source)
         message = "output aliases an input"
     else:
-        future_input.write_bytes(original)
-        cases[1]["image_path"] = future_input.as_posix()
+        alias_path.write_bytes(original)
+        source = alias_path
+        if role != "params_path":
+            cases[1][role] = source.as_posix()
         message = "outside all case output directories"
+    params_path = source if role == "params_path" else None
     with pytest.raises(InvalidInputError, match=message):
-        run_study(cases, tmp_path / "out", params=MEAN, voxel=True, overwrite=True)
-    assert future_input.read_bytes() == original
-    assert Path(cases[1]["image_path"]).read_bytes() == original
+        run_study(cases, tmp_path / "out", params=MEAN if params_path is None else None,
+                  params_path=params_path, voxel=True, overwrite=True)
+    assert existing.read_bytes() == b"previous results"
+    assert alias_path.read_bytes() == source.read_bytes() == original

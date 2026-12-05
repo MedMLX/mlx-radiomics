@@ -146,7 +146,8 @@ def run_study(
         (root / case["case_id"] / f"label-{label}").resolve()
         for case in parsed for label in selected_labels
     )
-    if len(set(destinations)) != len(destinations):
+    destination_paths = set(destinations)
+    if len(destination_paths) != len(destinations):
         raise InvalidInputError("study output destinations must be unique")
     inputs = tuple(
         Path(value).expanduser().resolve()
@@ -154,7 +155,8 @@ def run_study(
     )
     if params_path is not None:
         inputs += (Path(params_path).expanduser().resolve(),)
-    if any(source.is_relative_to(destination) for source in inputs for destination in destinations):
+    if any(source in destination_paths or not destination_paths.isdisjoint(source.parents)
+           for source in inputs):
         raise InvalidInputError("study inputs must be outside all case output directories")
     existing_inputs = tuple(source for source in inputs if source.is_file())
     existing_outputs = tuple(
