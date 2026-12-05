@@ -16,8 +16,8 @@ live in `pyproject.toml`. Independent mathematical checks in the tests use NumPy
 SciPy, scikit-image, PyWavelets and SimpleITK.
 
 The development group and the optional `lbp` extra pin different SciPy releases,
-so provision the extra in its own environment with
-`uv sync --locked --no-dev --extra lbp`.
+so install the extra with `UV_PROJECT_ENVIRONMENT=.venv-lbp uv sync --locked --no-dev --extra lbp`.
+Run LBP3D analyses with `.venv-lbp/bin/python`.
 
 ## Official IBSI benchmarks
 
@@ -64,7 +64,7 @@ adapter use `workflows/reporting.py` for map streaming and atomic report writing
 Follow the selected feature family from there. Shared numerical primitives live in
 `numerics/`; family-specific kernels stay beside their formulas.
 `contracts/results.py` defines the common extraction and map-export results.
-The IBSI manifest lives in `features/`, and the mesh table is beside
+The docs build reads the [IBSI manifest](../docs/ibsi-features.json). The mesh table is beside
 `features/geometry/mesh.py`. The wavelet table lives in `imaging/` and is read by
 the host-only `config/wavelets.py`. `contracts/metadata.py` keeps the serialized
 report fields stable independently of the Python configuration structure.
