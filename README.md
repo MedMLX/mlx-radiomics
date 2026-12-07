@@ -6,6 +6,7 @@ Extract radiomics features and voxel maps on the Apple Silicon GPU with native M
 
 [![PyPI](https://img.shields.io/pypi/v/mlxradiomics)](https://pypi.org/project/mlxradiomics/)
 [![Python](https://img.shields.io/pypi/pyversions/mlxradiomics)](https://pypi.org/project/mlxradiomics/)
+[![Downloads](https://raw.githubusercontent.com/MedMLX/.github/badges/mlx-radiomics.svg)](https://github.com/MedMLX/.github/blob/badges/README.md)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue)](https://github.com/MedMLX/mlx-radiomics/blob/main/LICENSE)
 [![Apple Silicon](https://img.shields.io/badge/Apple_Silicon-MLX-black?logo=apple)](https://github.com/ml-explore/mlx)
 [![MedMLX](https://img.shields.io/badge/MedMLX-runtime-A51C30)](https://github.com/MedMLX/medmlx)
