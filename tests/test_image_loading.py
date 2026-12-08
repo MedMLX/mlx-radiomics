@@ -40,12 +40,12 @@ def test_loader_preserves_exact_source_pixels_and_large_mask_labels(
 
 
 @pytest.mark.parametrize("dtype", ["int64", "uint64"])
-@pytest.mark.parametrize("ibsi", [False, True])
+@pytest.mark.parametrize("mode", ["native", "resampled", "ibsi"])
 def test_loader_rejects_lossy_integer_background_before_spatial_processing(
-    tmp_path: Path, dtype: str, ibsi: bool,
+    tmp_path: Path, dtype: str, mode: str,
 ) -> None:
     # File loading validates every pixel, including background outside the ROI.
-    # IBSI rounding must not conceal a loss before this integer-domain check.
+    # Resampling and IBSI rounding must not conceal a loss before this integer-domain check.
     pixels = np.zeros((3, 4, 5), dtype=dtype)
     pixels[0, 0, 0] = 2**53 + 1
     labels = np.zeros(pixels.shape, dtype=np.uint8)
@@ -54,7 +54,8 @@ def test_loader_rejects_lossy_integer_background_before_spatial_processing(
     for path, array in zip(paths, (pixels, labels), strict=True):
         sitk.WriteImage(sitk.GetImageFromArray(array), str(path))
     spatial = ImageSettings(
-        ibsi_interpolation=IbsiInterpolation(spacing=(1.0, 1.0, 1.0)) if ibsi else None,
+        resampled_spacing=(1.0, 1.0, 1.0) if mode == "resampled" else None,
+        ibsi_interpolation=IbsiInterpolation(spacing=(1.0, 1.0, 1.0)) if mode == "ibsi" else None,
     )
 
     with pytest.raises(ValueError, match="cannot represent exactly"):

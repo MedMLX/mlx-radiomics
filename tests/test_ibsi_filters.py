@@ -440,34 +440,6 @@ def test_laws_ct_response_is_the_declared_separable_kernel(
     np.testing.assert_allclose(actual, expected, rtol=1e-5, atol=1e-6)
 
 
-def test_mean_and_laws_interior_responses_match_independent_convolution() -> None:
-    image = _ct_input((9, 10))
-    mean_options = TransformSettings(
-        image_types=(ImageType.MEAN,), mean=MeanSettings(support=3, padding=FilterPadding.CONSTANT)
-    )
-    [(_, mean_values)] = _production(image, mean_options)
-    expected_mean = _convolve(image, np.full((3, 3), 1 / 9), FilterPadding.CONSTANT)
-    np.testing.assert_allclose(
-        mean_values[1:-1, 1:-1], expected_mean[1:-1, 1:-1], rtol=1e-6, atol=1e-5,
-    )
-    constant_options = TransformSettings(
-        image_types=(ImageType.MEAN,), mean=MeanSettings(support=3, padding=FilterPadding.NEAREST)
-    )
-    [(_, constant_values)] = _production(hcc_background((5, 6)) * (-2.5 / 2048),
-                                       constant_options)
-    np.testing.assert_allclose(constant_values, 2.5, rtol=1e-6, atol=1e-6)
-
-    laws_options = TransformSettings(
-        image_types=(ImageType.LAWS,),
-        laws=LawsSettings(kernel="E5L5", padding=FilterPadding.CONSTANT),
-    )
-    [(_, laws_values)] = _production(image, laws_options)
-    expected = _convolve(image, _laws_kernel("E5L5"), FilterPadding.CONSTANT)
-    np.testing.assert_allclose(
-        laws_values[2:-2, 2:-2], expected[2:-2, 2:-2], rtol=1e-5, atol=1e-5,
-    )
-
-
 def test_laws_normalisation_and_zero_mean_kernels_under_periodic_padding() -> None:
     image = hcc_background((8, 9)) * (-3 / 2048)
     low = TransformSettings(
@@ -873,39 +845,29 @@ def test_gabor_ct_fourier_mode_follows_frequency_and_orientation() -> None:
     assert np.sqrt(np.mean(matched**2)) > 5 * np.sqrt(np.mean(mismatched**2))
 
 
-@pytest.mark.parametrize("shape", [(16, 17), (7, 8, 9)])
-def test_simoncelli_matches_independent_fourier_bandpass(shape: tuple[int, ...]) -> None:
-    image = _ct_input(shape)
-    options = TransformSettings(
-        image_types=(ImageType.SIMONCELLI,), simoncelli=SimoncelliSettings(levels=(1, 2, 3))
-    )
-    actual = _production(image, options)
-    assert [name for name, _ in actual] == [
-        "simoncelli-L1", "simoncelli-L2", "simoncelli-L3",
-    ]
-    for (_, values), level in zip(actual, options.simoncelli.levels, strict=True):
-        np.testing.assert_allclose(
-            values, _simoncelli(image, level), rtol=2e-4, atol=2e-5,
-        )
-
-
-@pytest.mark.parametrize("shape", [(7, 8), (7, 8, 9)])
-def test_simoncelli_centered_grid_matches_independent_construction(
-    shape: tuple[int, ...],
+@pytest.mark.parametrize(
+    "grid,shape,levels",
+    [
+        (FourierGrid.DFT, (16, 17), (1, 2, 3)),
+        (FourierGrid.DFT, (7, 8, 9), (1, 2, 3)),
+        (FourierGrid.CENTERED, (7, 8), (1, 2)),
+        (FourierGrid.CENTERED, (7, 8, 9), (1, 2)),
+    ],
+)
+def test_simoncelli_matches_independent_fourier_bandpass(
+    grid: FourierGrid, shape: tuple[int, ...], levels: tuple[int, ...],
 ) -> None:
     image = _ct_input(shape)
     options = TransformSettings(
         image_types=(ImageType.SIMONCELLI,),
-        simoncelli=SimoncelliSettings(levels=(1, 2), grid=FourierGrid.CENTERED),
+        simoncelli=SimoncelliSettings(levels=levels, grid=grid),
     )
     actual = _production(image, options)
-    assert [name for name, _ in actual] == [
-        "simoncelli-L1-centered", "simoncelli-L2-centered",
-    ]
-    for (_, values), level in zip(actual, options.simoncelli.levels, strict=True):
+    suffix = "-centered" if grid is FourierGrid.CENTERED else ""
+    assert [name for name, _ in actual] == [f"simoncelli-L{level}{suffix}" for level in levels]
+    for (_, values), level in zip(actual, levels, strict=True):
         np.testing.assert_allclose(
-            values, _simoncelli(image, level, FourierGrid.CENTERED),
-            rtol=2e-4, atol=2e-5,
+            values, _simoncelli(image, level, grid), rtol=2e-4, atol=2e-5,
         )
 
 

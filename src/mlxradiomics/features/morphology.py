@@ -141,9 +141,11 @@ def _centroid_shift(
     count = morphology_coordinates.shape[0]
     # Coordinates relative to one morphological voxel keep every int64 numerator far
     # below 2**62 (count and extent are each below 2**31).
-    morphology = mx.array(morphology_coordinates - reference)
+    morphology_sum = mx.array(
+        np.asarray((morphology_coordinates - reference).sum(axis=0), dtype=np.int64)
+    )
     intensity = mx.array(intensity_coordinates - reference)
-    numerators = (intensity * count - mx.sum(morphology, axis=0)).astype(mx.float32)
+    numerators = (intensity * count - morphology_sum).astype(mx.float32)
     values = source.values
     weight_scale = float(np.max(np.abs(values)))
     if weight_scale == 0:
@@ -161,17 +163,17 @@ def _centroid_shift(
     )
     numerator = compensated_sum_rows(mx.transpose(products))
     error_bound = 2 * mx.sum(mx.abs(numerators) * source_error[:, None], axis=0)
-    evaluate(numerator, error_bound)
-    maximum_error = float(cast(float, mx.max(error_bound).item()))
-    maximum_numerator = float(cast(float, mx.max(mx.abs(numerator)).item()))
-    if maximum_error > maximum_numerator * 2**-20:
-        raise RuntimeError("intensity-weighted centroid is too ill-conditioned to resolve")
+    max_error = mx.max(error_bound)
+    max_numerator = mx.max(mx.abs(numerator))
     shift = numerator / denominator / float(count)
     axis_scale = mx.array(spacing, dtype=mx.float32)
     components = mx.where(shift != 0, shift * axis_scale, 0)
     largest = mx.max(mx.abs(components))
     displaced = mx.any(shift != 0)
-    evaluate(largest, displaced)
+    result = largest * mx.sqrt(mx.sum((components / largest) * (components / largest)))
+    evaluate(max_error, max_numerator, largest, displaced, result)
+    if float(cast(float, max_error.item())) > float(cast(float, max_numerator.item())) * 2**-20:
+        raise RuntimeError("intensity-weighted centroid is too ill-conditioned to resolve")
     largest_value = float(cast(float, largest.item()))
     if not isfinite(largest_value):
         raise RuntimeError("CentreOfMassShift exceeds the float32 range")
@@ -181,8 +183,6 @@ def _centroid_shift(
         if bool(displaced.item()):
             raise RuntimeError("CentreOfMassShift underflows the float32 range")
         return mx.array(0, dtype=mx.float32)
-    result = largest * mx.sqrt(mx.sum((components / largest) * (components / largest)))
-    evaluate(result)
     if not isfinite(float(cast(float, result.item()))):
         raise RuntimeError("CentreOfMassShift exceeds the float32 range")
     return result
@@ -446,9 +446,10 @@ def _spatial_autocorrelation(
     centered = centered_high + centered_low
     denominator = compensated_sum_rows(mx.reshape(centered * centered, (1, -1)))[0]
     deviation = mx.sqrt(denominator / float(count))
-    evaluate(deviation, error)
+    max_error = mx.max(error)
+    evaluate(deviation, max_error)
     spread = float(cast(float, deviation.item()))
-    if spread == 0 or float(cast(float, mx.max(error).item())) > spread * 2**-20:
+    if spread == 0 or float(cast(float, max_error.item())) > spread * 2**-20:
         raise RuntimeError(
             "spatial autocorrelation source spread is too ill-conditioned to resolve"
         )

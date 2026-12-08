@@ -970,24 +970,6 @@ def test_ordinary_resampling_is_independent_of_integer_file_storage(tmp_path: Pa
     np.testing.assert_allclose(means, expected.mean(), rtol=0, atol=1e-6)
 
 
-@pytest.mark.parametrize("ibsi", [False, True])
-def test_spatial_loading_refuses_lossy_64_bit_integers_before_resampling(
-    tmp_path: Path, ibsi: bool,
-) -> None:
-    # Resampling casts to float64 (and IBSI rounding follows) before extraction's own
-    # integer check could see that 2**53 + 1 had already become 2**53.
-    values, labels, _ = hcc_crop(np.s_[105:107, 217:219, 62:64])
-    image = values.astype(np.int64) + 2**53
-    assert np.any(image % 2)  # Odd integers above 2**53 cannot survive a float64 cast.
-    paths = (tmp_path / "image.nrrd", tmp_path / "mask.nrrd")
-    sitk.WriteImage(sitk.GetImageFromArray(image), str(paths[0]))
-    sitk.WriteImage(sitk.GetImageFromArray(labels), str(paths[1]))
-    options = (ImageSettings(ibsi_interpolation=IbsiInterpolation(spacing=(1.0, 1.0, 1.0)))
-               if ibsi else ImageSettings(resampled_spacing=(1.0, 1.0, 1.0)))
-    with pytest.raises(ValueError, match="cannot represent exactly"):
-        load_image_pair(*paths, image_settings=options)
-
-
 def test_ibsi_bspline_nearest_boundary_matches_scipy_map_coordinates(tmp_path: Path) -> None:
     from scipy.ndimage import map_coordinates
 

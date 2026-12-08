@@ -18,6 +18,59 @@ from mlxradiomics.numerics.count_statistics import count_entropy
 from mlxradiomics.numerics.reduction import CompensatedTotal, sum_rows
 from mlxradiomics.numerics.runtime import evaluate, mx
 
+type _SizeSpec = tuple[str, str, str, str, str, str, str, str | None]
+
+_SIZE_SPECS: dict[str, _SizeSpec] = {
+    "gldm": ("Dependence", "SmallDependence", "LargeDependence", "LowGrayLevel",
+             "HighGrayLevel", "DependenceEntropy", "DependenceVariance", None),
+    "glrlm": ("RunLength", "ShortRun", "LongRun", "LowGrayLevelRun",
+              "HighGrayLevelRun", "RunEntropy", "RunVariance", "RunPercentage"),
+    "glszm": ("SizeZone", "SmallArea", "LargeArea", "LowGrayLevelZone",
+              "HighGrayLevelZone", "ZoneEntropy", "ZoneVariance", "ZonePercentage"),
+    "gldzm": ("ZoneDistance", "SmallDistance", "LargeDistance", "LowGrayLevelZone",
+              "HighGrayLevelZone", "ZoneDistanceEntropy", "ZoneDistanceVariance",
+              "ZonePercentage"),
+}
+
+
+def parse_size_request(
+    family: str,
+    selected: Collection[str] | None,
+    voxel_count: mx.array | int | None,
+) -> tuple[_SizeSpec, frozenset[str] | None, mx.array | None]:
+    """Validate ``family`` and ``voxel_count`` and normalize ``selected`` and ``voxels``."""
+    if family not in _SIZE_SPECS:
+        raise ValueError(f"unknown size-statistics family: {family}")
+    requested = None if selected is None else frozenset(selected)
+    if family == "gldzm" and voxel_count is None and (requested is None or requested):
+        raise ValueError("gldzm requires an explicit voxel_count")
+    voxels = (
+        None if voxel_count is None else
+        mx.array(voxel_count, dtype=mx.int64)
+        if isinstance(voxel_count, int) else voxel_count.astype(mx.int64)
+    )
+    return _SIZE_SPECS[family], requested, voxels
+
+
+def integer_variance_terms(
+    levels: mx.array, weights: mx.array, safe_total_f: mx.array,
+) -> mx.array:
+    """Weighted squared offsets centered in exact integer arithmetic.
+
+    The reference is the most frequent occupied index, so the bulk of the counts
+    receive small offsets. Index shifts cancel because only differences matter.
+    """
+    reference = mx.take_along_axis(levels, mx.argmax(weights, axis=1)[:, None], axis=1)
+    offsets = levels.astype(mx.int64) - reference.astype(mx.int64)
+    mean_offset = (
+        mx.sum(weights.astype(mx.int64) * offsets, axis=1).astype(mx.float32)
+        / safe_total_f
+    )
+    centered = offsets.astype(mx.float32) - mean_offset[:, None]
+    # Multiplication, not Metal ``pow`` (not correctly rounded on every Apple GPU):
+    # the square of an exact offset stays exact, as in the sparse path.
+    return weights.astype(mx.float32) * mx.square(centered)
+
 
 def size_statistics(
     counts: mx.array,
@@ -66,21 +119,8 @@ def size_statistics(
             ``family`` does not produce, or ``"gldzm"`` is requested without
             ``voxel_count``.
     """
-    spec = {
-        "gldm": ("Dependence", "SmallDependence", "LargeDependence", "LowGrayLevel",
-                 "HighGrayLevel", "DependenceEntropy", "DependenceVariance", None),
-        "glrlm": ("RunLength", "ShortRun", "LongRun", "LowGrayLevelRun",
-                  "HighGrayLevelRun", "RunEntropy", "RunVariance", "RunPercentage"),
-        "glszm": ("SizeZone", "SmallArea", "LargeArea", "LowGrayLevelZone",
-                  "HighGrayLevelZone", "ZoneEntropy", "ZoneVariance", "ZonePercentage"),
-        "gldzm": ("ZoneDistance", "SmallDistance", "LargeDistance", "LowGrayLevelZone",
-                  "HighGrayLevelZone", "ZoneDistanceEntropy", "ZoneDistanceVariance",
-                  "ZonePercentage"),
-    }
-    if family not in spec:
-        raise ValueError(f"unknown size-statistics family: {family}")
-    size, small, large, low, high, entropy, variance, percentage = spec[family]
-    requested = None if selected is None else frozenset(selected)
+    spec, requested, voxels = parse_size_request(family, selected, voxel_count)
+    size, small, large, low, high, entropy, variance, percentage = spec
     if requested is not None and not requested:
         return {}
     counts_int = counts.astype(mx.int64)
@@ -95,17 +135,6 @@ def size_statistics(
     # percentage.
     j = mx.arange(1, counts.shape[2] + 1, dtype=mx.float32)[None, None, :]
 
-    if family == "gldzm" and voxel_count is None:
-        raise ValueError("gldzm requires an explicit voxel_count")
-    if voxel_count is None:
-        voxels = None
-    else:
-        voxels = (
-            mx.array(voxel_count, dtype=mx.int64)
-            if isinstance(voxel_count, int)
-            else voxel_count.astype(mx.int64)
-        )
-
     def wanted(name: str) -> bool:
         return requested is None or name in requested
 
@@ -118,26 +147,10 @@ def size_statistics(
             marginals[axis] = mx.sum(counts_int, axis=axis)
         return marginals[axis]
 
-    def integer_variance(marginal: mx.array) -> mx.array:
-        """Weighted variance of index offsets, centered in integer arithmetic.
-
-        The reference is the most frequent occupied index, so the bulk of the counts
-        receive small offsets.  Index shifts cancel because only differences matter.
-        """
-        reference = mx.argmax(marginal, axis=1).astype(mx.int32)
-        offsets = (
-            mx.arange(marginal.shape[1], dtype=mx.int32)[None, :] - reference[:, None]
-        )
-        mean_offset = (
-            mx.sum(marginal * offsets.astype(mx.int64), axis=1).astype(mx.float32)
-            / safe_total_f
-        )
-        centered = offsets.astype(mx.float32) - mean_offset[:, None]
-        # Multiplication, not Metal ``pow`` (not correctly rounded on every Apple GPU):
-        # the square of an exact offset stays exact, as in the sparse path.
-        return (
-            sum_rows(marginal.astype(mx.float32) * mx.square(centered)) / safe_total_f
-        )
+    def integer_variance(marginal_counts: mx.array) -> mx.array:
+        levels = mx.arange(marginal_counts.shape[1], dtype=mx.int32)[None, :]
+        terms = integer_variance_terms(levels, marginal_counts, safe_total_f)
+        return sum_rows(terms) / safe_total_f
 
     # Only requested statistics are constructed; building the others would cost host
     # time for graphs that are discarded. ``selected=None`` requests every statistic.
@@ -205,15 +218,16 @@ def size_statistics(
 
 def _large_ngtdm_pair_sums(
     n: mx.array, s: mx.array, p: mx.array, selected: Collection[str],
+    total: mx.array | None = None,
 ) -> dict[str, mx.array]:
-    """Reduce occupied-level pairs in bounded native Metal tiles.
+    """Compute occupied-level NGTDM pair sums in O(Ng) / O(Ng log Ng) and symmetric tiles.
 
     Zero-count columns contribute no pairs. GPU sorting/gathering removes their
     storage while keeping the original integer gray-level indices. One host scalar
     read sizes the compact arrays; all numerical feature work remains on Metal.
-    Each pair tensor has at most 262,144 elements (or one per batch row if larger).
-    Evaluating compensated totals after each tile releases the pair intermediates.
-    The inputs and selection buffers are O(batch * Ng), not O(Ng²).
+    Contrast and Strength reduce analytically to O(Ng) centered sums, Busyness uses
+    an O(Ng log Ng) sorted exact-integer gap sum, and Complexity evaluates only the
+    upper triangle of bounded Metal tiles.
     """
     present = n > 0
     occupied = sum_rows(present.astype(mx.int32))
@@ -224,44 +238,83 @@ def _large_ngtdm_pair_sums(
     s = mx.take_along_axis(s, order, axis=1)
     p = mx.take_along_axis(p, order, axis=1)
     levels = order.astype(mx.int32) + 1
-    evaluate(n, s, p, levels)
 
-    totals = {name: CompensatedTotal(n.shape[0]) for name in selected if name != "Coarseness"}
-    tile = max(1, isqrt(262144 // n.shape[0]))
-    for first in range(0, width, tile):
-        ni = n[:, first:first + tile, None]
-        pi = p[:, first:first + tile, None]
-        si = s[:, first:first + tile, None]
-        i = levels[:, first:first + tile, None]
-        for second in range(0, width, tile):
-            nj = n[:, None, second:second + tile]
-            pj = p[:, None, second:second + tile]
-            sj = s[:, None, second:second + tile]
-            j = levels[:, None, second:second + tile]
-            pairs = (ni > 0) & (nj > 0)
-            difference = (i - j).astype(mx.float32)
-            squared_difference = mx.square(difference)
-            if "Contrast" in totals:
-                totals["Contrast"].add(sum_rows(pi * pj * squared_difference))
-            if "Busyness" in totals:
-                # Integer products preserve near-equal i*n_i even above 2**24.
-                products_i = ni.astype(mx.int64) * i.astype(mx.int64)
-                products_j = nj.astype(mx.int64) * j.astype(mx.int64)
-                differences = mx.abs(products_i - products_j)
-                totals["Busyness"].add(sum_rows(
-                    mx.where(pairs, differences, 0).astype(mx.float32),
-                ))
-            if "Complexity" in totals:
+    outputs: dict[str, mx.array] = {}
+    if "Contrast" in selected:
+        # sum_{i,j} p_i p_j (i - j)^2 = 2 * ((sum p_i) * sum p_i c_i^2 - (sum p_i c_i)^2)
+        # with integer-centered c_i = (i - ref) - mean_offset avoiding cancellation.
+        row_total = sum_rows(n.astype(mx.int32)) if total is None else total
+        safe_total_f = mx.maximum(row_total, 1).astype(mx.float32)
+        reference = mx.take_along_axis(levels, mx.argmax(n, axis=1)[:, None], axis=1)
+        offsets = (levels - reference).astype(mx.int64)
+        mean_offset = (
+            mx.sum(n.astype(mx.int64) * offsets, axis=1).astype(mx.float32) / safe_total_f
+        )
+        centered = offsets.astype(mx.float32) - mean_offset[:, None]
+        sum_p = sum_rows(p)
+        first_moment = sum_rows(p * centered)
+        second_moment = sum_rows(p * mx.square(centered))
+        outputs["Contrast"] = 2 * (sum_p * second_moment - mx.square(first_moment))
+    if "Strength" in selected:
+        # sum_{i,j in occ} (p_i + p_j)(i - j)^2
+        # = 2 K sum p_i (i - bar_i)^2 + 2 (sum p_i) sum (j - bar_i)^2
+        occ_mask = n > 0
+        reference = levels[:, :1]
+        offsets = mx.where(occ_mask, (levels - reference).astype(mx.int64), 0)
+        safe_occ = mx.maximum(occupied, 1).astype(mx.float32)
+        occ_mean = mx.sum(offsets, axis=1).astype(mx.float32) / safe_occ
+        occ_centered = mx.where(occ_mask, offsets.astype(mx.float32) - occ_mean[:, None], 0.0)
+        occ_sq = mx.square(occ_centered)
+        outputs["Strength"] = 2 * (
+            occupied.astype(mx.float32) * sum_rows(p * occ_sq)
+            + sum_rows(p) * sum_rows(occ_sq)
+        )
+    if "Busyness" in selected:
+        # Sort exact int64 products a_m = i_m * n_{i_m}; each adjacent gap d_u = a_{(u)} - a_{(u-1)}
+        # separates u occupied levels on the left from (K - u) on the right.
+        if width <= 1:
+            outputs["Busyness"] = mx.zeros((n.shape[0],), dtype=mx.float32)
+        else:
+            products = mx.where(n > 0, n.astype(mx.int64) * levels.astype(mx.int64), 0)
+            sorted_products = mx.sort(products, axis=1)
+            diffs = sorted_products[:, 1:] - sorted_products[:, :-1]
+            occ_i64 = occupied.astype(mx.int64)[:, None]
+            u = mx.arange(1, width, dtype=mx.int64)[None, :] - (width - occ_i64)
+            active_gap = (u > 0) & (u < occ_i64)
+            weights = mx.where(
+                active_gap,
+                2 * u.astype(mx.float32) * (occ_i64 - u).astype(mx.float32),
+                0.0,
+            )
+            outputs["Busyness"] = sum_rows(weights * diffs.astype(mx.float32))
+    if "Complexity" in selected:
+        evaluate(n, s, p, levels)
+        total_complexity = CompensatedTotal(n.shape[0])
+        tile = max(1, isqrt(262144 // n.shape[0]))
+        for first in range(0, width, tile):
+            ni = n[:, first:first + tile, None]
+            pi = p[:, first:first + tile, None]
+            si = s[:, first:first + tile, None]
+            i = levels[:, first:first + tile, None]
+            for second in range(first, width, tile):
+                nj = n[:, None, second:second + tile]
+                pj = p[:, None, second:second + tile]
+                sj = s[:, None, second:second + tile]
+                j = levels[:, None, second:second + tile]
+                pairs = (ni > 0) & (nj > 0)
+                if second == first:
+                    ti = mx.arange(first, min(first + tile, width), dtype=mx.int32)[:, None]
+                    tj = mx.arange(second, min(second + tile, width), dtype=mx.int32)[None, :]
+                    pairs = pairs & (tj > ti)[None, :, :]
+                difference = mx.abs((i - j).astype(mx.float32))
                 denominator = mx.where(pairs, pi + pj, 1)
-                totals["Complexity"].add(sum_rows(mx.where(
-                    pairs, mx.abs(difference) * (pi * si + pj * sj) / denominator, 0,
-                )))
-            if "Strength" in totals:
-                totals["Strength"].add(sum_rows(mx.where(
-                    pairs, (pi + pj) * squared_difference, 0,
-                )))
-            evaluate(*(value for total in totals.values() for value in total.arrays()))
-    return {name: total.value() for name, total in totals.items()}
+                tile_sum = sum_rows(mx.where(
+                    pairs, difference * (pi * si + pj * sj) / denominator, 0,
+                ))
+                total_complexity.add(2 * tile_sum)
+                evaluate(*total_complexity.arrays())
+        outputs["Complexity"] = total_complexity.value()
+    return outputs
 
 
 def ngtdm_statistics(
@@ -301,7 +354,7 @@ def ngtdm_statistics(
         )
     if requested - {"Coarseness"}:
         bounded_pairs = (
-            _large_ngtdm_pair_sums(n, s, p, requested) if n.shape[1] > 1024 else None
+            _large_ngtdm_pair_sums(n, s, p, requested, total=total) if n.shape[1] > 1024 else None
         )
         levels = mx.arange(1, n.shape[1] + 1, dtype=mx.float32)[None, :]
         present = n > 0

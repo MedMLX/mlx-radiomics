@@ -13,7 +13,7 @@ convolution path (:func:`_convolution_peaks`) instead.
 from collections.abc import Collection
 from functools import lru_cache
 from itertools import product
-from math import floor, pi, prod
+from math import floor, frexp, ldexp, pi, prod
 from typing import Literal, cast
 
 import numpy as np
@@ -323,13 +323,17 @@ def _convolution_peaks(
         chunk = max(1, budget // 64)
         for begin in range(0, image.size, chunk):
             end = min(image.size, begin + chunk)
+            mask_slice = flat_mask[begin:end]
+            if not np.any(mask_slice):
+                continue
             keys = source_keys(flat_image[begin:end])
-            valid = array_from_bool(flat_mask[begin:end])
+            valid = array_from_bool(mask_slice)
             maximum_key = mx.maximum(
                 maximum_key,
                 mx.max(mx.where(valid, keys, mx.array(0, dtype=mx.uint64))),
             )
-            evaluate(maximum_key)
+            if end < image.size:
+                evaluate(maximum_key)
     tile = list(image.shape)
     while (
         prod(
@@ -344,6 +348,7 @@ def _convolution_peaks(
             raise ValueError("scratch_mib cannot hold one local-intensity convolution tile")
         tile[axis] = (tile[axis] + 1) // 2
     peaks = {name: mx.array(float("-inf")) for name in selected}
+    has_invalid = mx.array(False, dtype=mx.bool_)
     padding = (half[0], half[1], half[2])
     for start in product(
         *(range(0, size, block) for size, block in zip(image.shape, tile, strict=True))
@@ -370,68 +375,84 @@ def _convolution_peaks(
             source_residual = (image[source] - uploaded.astype(np.float64)).astype(np.float32)
         block = mx.array(uploaded)
         has_residual = bool(np.any(source_residual))
-        all_finite = bool(np.all(np.isfinite(uploaded)))
+        finite_np = np.isfinite(uploaded)
+        all_finite = bool(np.all(finite_np))
         roi = array_from_bool(mask[target])
         local_centers = (
             roi & (source_keys(image[target]) == maximum_key)
             if "LocalIntensityPeak" in selected else roi
         )
         finite = mx.isfinite(block)
-        amplitude = mx.maximum(mx.max(mx.where(finite, mx.abs(block), 0)), 1)
         # Power-of-two scaling avoids a new division-rounding error before sums
-        # cancel. Only values below the scaled float32 range are flushed; recover their
-        # sums unscaled below so an unrelated extreme elsewhere in the tile cannot erase
-        # a representable local mean (their total is bounded by the tile count times
-        # scale * 2**-126, which cannot overflow).
-        scale = mx.power(2.0, mx.minimum(mx.floor(mx.log2(amplitude)), 127))
+        # cancel. Host magnitude tells whether any finite nonzero value or residual
+        # could flush to zero on Metal (|x|/scale < 2**-126), skipping GPU syncs otherwise.
+        peak_np = float(np.abs(uploaded[finite_np]).max(initial=0.0))
+        scale_exp = min(frexp(max(peak_np, 1.0))[1] - 1, 127)
+        scale_val = ldexp(1.0, scale_exp)
+        scale = mx.array(scale_val, dtype=mx.float32)
         scaled = mx.where(finite, block / scale, 0)
-        numerator = mx.conv3d(
-            scaled[None, ..., None], weight, padding=padding
-        )[0, ..., 0][interior]
+        conv_inputs: list[mx.array] = [scaled, mx.ones_like(block)]
         if has_residual:
             residual = mx.array(source_residual)
             scaled_low = mx.where(finite, residual / scale, 0)
-            low_numerator = mx.conv3d(
-                scaled_low[None, ..., None], weight, padding=padding,
-            )[0, ..., 0][interior]
-            flushed_residual = finite & (residual != 0) & (scaled_low == 0)
+            conv_inputs.append(scaled_low)
         else:
             residual = None
+            scaled_low = None
+        if not all_finite:
+            conv_inputs.append((~finite).astype(mx.float32))
+        convolved = mx.conv3d(
+            mx.stack(conv_inputs, axis=0)[..., None], weight, padding=padding,
+        )[:, ..., 0][(slice(None), *interior)]
+        numerator = convolved[0]
+        denominator = convolved[1]
+        next_slot = 2
+        if has_residual:
+            low_numerator = convolved[next_slot]
+            next_slot += 1
+        else:
             low_numerator = mx.zeros_like(numerator)
-            flushed_residual = None
-        # A residual is far smaller than its value, so it can flush while the value
-        # stays normal (1e8 + 1 next to a remote 3e38). Each part is recovered on its
-        # own flush condition; testing only the value lost residuals whose values cancel.
-        flushed = finite & (block != 0) & (scaled == 0)
-        flush_flags = np.asarray(mx.stack([
-            mx.any(flushed),
-            mx.any(flushed_residual) if flushed_residual is not None
-            else mx.array(False, dtype=mx.bool_),
-        ]), dtype=np.bool_)
-        if flush_flags[0]:
-            flushed_numerator = mx.conv3d(
-                mx.where(flushed, block, 0)[None, ..., None], weight, padding=padding
-            )[0, ..., 0][interior]
+        if not all_finite:
+            invalid = convolved[next_slot]
+            candidates = roi if "GlobalIntensityPeak" in selected else local_centers
+            has_invalid = has_invalid | mx.any(candidates & (invalid > 0))
+
+        flush_floor = ldexp(1.0, scale_exp - 125)
+        abs_up = np.abs(uploaded)
+        maybe_flushed_val = bool(np.any(finite_np & (abs_up > 0) & (abs_up < flush_floor)))
+        maybe_flushed_res = has_residual and bool(
+            np.any(finite_np & (source_residual != 0) & (np.abs(source_residual) < flush_floor))
+        )
+        if maybe_flushed_val or maybe_flushed_res:
+            flushed = finite & (block != 0) & (scaled == 0)
+            flushed_residual = (
+                finite & (residual != 0) & (scaled_low == 0)
+                if residual is not None and scaled_low is not None else None
+            )
+            flush_flags = np.asarray(mx.stack([
+                mx.any(flushed),
+                mx.any(flushed_residual) if flushed_residual is not None
+                else mx.array(False, dtype=mx.bool_),
+            ]), dtype=np.bool_)
+            flushed_numerator = (
+                mx.conv3d(mx.where(flushed, block, 0)[None, ..., None], weight, padding=padding)[
+                    0, ..., 0
+                ][interior]
+                if flush_flags[0] else mx.zeros_like(numerator)
+            )
+            flushed_low = (
+                mx.conv3d(
+                    mx.where(flushed_residual, residual, 0)[None, ..., None],
+                    weight,
+                    padding=padding,
+                )[0, ..., 0][interior]
+                if flush_flags[1] and residual is not None and flushed_residual is not None
+                else mx.zeros_like(low_numerator)
+            )
         else:
             flushed_numerator = mx.zeros_like(numerator)
-        if flush_flags[1] and residual is not None and flushed_residual is not None:
-            flushed_low = mx.conv3d(
-                mx.where(flushed_residual, residual, 0)[None, ..., None],
-                weight,
-                padding=padding,
-            )[0, ..., 0][interior]
-        else:
             flushed_low = mx.zeros_like(low_numerator)
-        denominator = mx.conv3d(mx.ones_like(block)[None, ..., None], weight, padding=padding)[
-            0, ..., 0
-        ][interior]
-        if not all_finite:
-            invalid = mx.conv3d(
-                (~finite).astype(mx.float32)[None, ..., None], weight, padding=padding,
-            )[0, ..., 0][interior]
-            candidates = roi if "GlobalIntensityPeak" in selected else local_centers
-            if bool(mx.any(candidates & (invalid > 0)).item()):
-                raise ValueError("local-intensity spheres require finite float32-range samples")
+
         mean = (
             (numerator / denominator + low_numerator / denominator) * scale
             + flushed_numerator / denominator
@@ -440,5 +461,7 @@ def _convolution_peaks(
         for name in selected:
             centers = local_centers if name == "LocalIntensityPeak" else roi
             peaks[name] = mx.maximum(peaks[name], mx.max(mx.where(centers, mean, float("-inf"))))
-        evaluate(*peaks.values())
+        evaluate(has_invalid, *peaks.values())
+    if bool(has_invalid.item()):
+        raise ValueError("local-intensity spheres require finite float32-range samples")
     return {f"localintensity_{name}": mx.reshape(value, (1,)) for name, value in peaks.items()}

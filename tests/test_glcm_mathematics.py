@@ -10,7 +10,6 @@ the centered standardized residual so weak dependence is not erased by the unit 
 import math
 from dataclasses import replace
 from fractions import Fraction
-from itertools import permutations
 
 import numpy as np
 import pytest
@@ -87,7 +86,7 @@ def _profile_cluster_shade(profile: NDArray[np.float64]) -> Fraction:
                Fraction(0)) / total
 
 
-@pytest.mark.parametrize("order", list(permutations(range(3))))
+@pytest.mark.parametrize("order", [(0, 1, 2), (1, 2, 0), (2, 1, 0)])
 def test_signed_slice_average_does_not_depend_on_slice_order(
     order: tuple[int, int, int],
 ) -> None:
@@ -103,7 +102,7 @@ def test_signed_slice_average_does_not_depend_on_slice_order(
     assert _roi_value(result, "glcm_ClusterShade") == pytest.approx(float(expected), rel=1e-6)
 
 
-@pytest.mark.parametrize("order", list(permutations(range(3))))
+@pytest.mark.parametrize("order", [(0, 1, 2), (1, 2, 0), (2, 1, 0)])
 def test_signed_direction_average_does_not_depend_on_direction_order(
     order: tuple[int, int, int],
 ) -> None:

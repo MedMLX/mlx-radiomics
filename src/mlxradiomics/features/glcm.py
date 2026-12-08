@@ -17,45 +17,53 @@ EPS = 2.220446049250313e-16
 _LN2 = 0.6931471805599453
 
 
-def _mutual_information_bits(
+def mutual_information_bits(
     counts: mx.array,
     total: mx.array,
-    rows: mx.array,
-    columns: mx.array,
+    row_cells: mx.array,
+    col_cells: mx.array,
+    active_cells: mx.array,
+    valid_support: mx.array,
+    full_support: mx.array | None,
     dtype: mx.Dtype,
+    *,
+    direct_sum: Callable[[mx.array], mx.array] = _sum_rows,
 ) -> mx.array:
-    """Mutual information in bits from exact int64 GLCM counts.
+    """Mutual information in bits from exact int64 GLCM counts and aligned marginal cells.
 
     Evaluates ``sum c*log(c*N/(row*col))/N``. The log ratio comes from the exact int64
-    residual ``c*N - row*col``; for rows whose largest ratio is small, the leading
-    residual sum is evaluated as the nonnegative Pearson term plus
-    ``sum c*(log1p(r)-r)``, avoiding cancellation between positive and negative cells.
-    Other rows evaluate the log ratio directly. With ``N < 2**31`` every int64 product
-    stays below ``2**62``.
+    residual ``c*N - row*col``; when the product support is fully occupied and the
+    largest ratio magnitude is at most 0.5, the leading residual sum is evaluated as the
+    nonnegative Pearson term plus ``sum c*(log1p(r)-r)``, avoiding cancellation between
+    positive and negative cells. Other rows evaluate the log ratio directly. With
+    ``N < 2**31`` every int64 product stays below ``2**62``.
     """
+    reduce_axes = tuple(range(1, counts.ndim))
     safe_total = mx.maximum(total, 1)
     total_f = safe_total.astype(dtype)
     counts_f = counts.astype(dtype)
-    rows_f = mx.where(rows > 0, rows, 1).astype(dtype)
-    columns_f = mx.where(columns > 0, columns, 1).astype(dtype)
-    valid = (rows[:, :, None] > 0) & (columns[:, None, :] > 0)
-    denominator = rows_f[:, :, None] * columns_f[:, None, :]
-    residual = counts * total[:, None, None] - rows[:, :, None] * columns[:, None, :]
+    rows_f = mx.where(row_cells > 0, row_cells, 1).astype(dtype)
+    cols_f = mx.where(col_cells > 0, col_cells, 1).astype(dtype)
+    denominator_int = row_cells * col_cells
+    denominator = mx.maximum(denominator_int, 1).astype(dtype)
+    expand = (slice(None),) + (None,) * (counts.ndim - 1)
+    residual = counts * total[expand] - denominator_int
     residual_f = residual.astype(dtype)
-    ratio = mx.where(valid, residual_f / denominator, 0)
+    ratio = mx.where(valid_support, residual_f / denominator, 0)
     support = counts > 0
     # Pearson linear term X^2/N = sum r^2/(row*col)/N^2 is nonnegative, so its
     # small value is computed without subtracting comparable positive cells.
     linear = _sum_rows(
         mx.where(
-            valid,
-            (residual_f / rows_f[:, :, None]) * (residual_f / columns_f[:, None, :]),
+            valid_support,
+            (residual_f / rows_f) * (residual_f / cols_f),
             0,
         )
     ) / (total_f * total_f)
     # For |ratio| <= 0.5, log1p(ratio) - ratio is well conditioned as a power series.
-    series_mask = mx.max(mx.where(valid, mx.abs(ratio), 0), axis=(1, 2)) <= 0.5
-    series_ratio = mx.where(series_mask[:, None, None], ratio, 0)
+    ratio_ok = mx.max(mx.where(active_cells, mx.abs(ratio), 0), axis=reduce_axes) <= 0.5
+    series_mask = ratio_ok if full_support is None else (full_support & ratio_ok)
+    series_ratio = mx.where(series_mask[expand], ratio, 0)
     polynomial = mx.zeros_like(series_ratio)
     for k in range(24, 1, -1):
         coefficient = 1.0 / k if k % 2 else -1.0 / k
@@ -64,14 +72,68 @@ def _mutual_information_bits(
     series = linear + _sum_rows(mx.where(support, counts_f * correction, 0)) / total_f
     # Direct evaluation is used when some ratio is too large for the series; log(q)
     # retains a rare negative-dependence cell that rounds to ratio == -1 in float32.
-    quotient = counts_f * total[:, None, None] / denominator
+    quotient = counts_f * total[expand] / denominator
     log_ratio = mx.where(
         quotient > 0.5,
         log1p(ratio),
         mx.log(mx.maximum(quotient, 1e-38)),
     )
-    direct = _sum_rows(mx.where(support, counts_f * log_ratio, 0)) / total_f
+    direct = direct_sum(mx.where(support, counts_f * log_ratio, 0)) / total_f
     return mx.where(series_mask, series, direct) / _LN2
+
+
+def glcm_common_features(
+    p: mx.array,
+    i: mx.array,
+    j: mx.array,
+    delta: mx.array,
+    dx: mx.array,
+    dy: mx.array,
+    cluster: mx.array,
+    ng: int,
+    vx: mx.array,
+    vy: mx.array,
+    singleton_marginal: mx.array,
+    information: mx.array,
+    hx: mx.array,
+    hy: mx.array,
+) -> dict[str, mx.array]:
+    """Compute the shared algebraic GLCM features for dense or sparse ``(batch, ...)`` inputs."""
+    difference_average = _sum_rows(p * delta)
+    cluster_tendency = _sum_rows(p * mx.square(cluster))
+    denominator = mx.maximum(hx, hy)
+    ng_f = float(ng)
+    return {
+        "Autocorrelation": _sum_rows(p * i * j),
+        "ClusterProminence": _sum_rows(p * mx.square(mx.square(cluster))),
+        "ClusterTendency": cluster_tendency,
+        "Contrast": _sum_rows(p * mx.square(delta)),
+        "Correlation": mx.where(
+            singleton_marginal,
+            1,
+            _sum_rows(p * dx * dy) / (mx.sqrt(vx * vy) + EPS),
+        ),
+        "DifferenceAverage": difference_average,
+        "Dissimilarity": difference_average,
+        "Id": _sum_rows(p / (1 + delta)),
+        "Idm": _sum_rows(p / (1 + mx.square(delta))),
+        "Idmn": _sum_rows(p / (1 + mx.square(delta) / (ng_f * ng_f))),
+        "Idn": _sum_rows(p / (1 + delta / ng_f)),
+        # Imc1 = -MI/max(H(px), H(py)); MI is zero for independence and equals HXY
+        # for a diagonal GLCM, so a two-state diagonal is exactly -1.
+        "Imc1": mx.where(
+            denominator > 0,
+            -information / mx.where(denominator > 0, denominator, 1),
+            0,
+        ),
+        "Imc2": mx.sqrt(mx.maximum(one_minus_exp(2 * information), 0)),
+        "InverseVariance": _sum_rows(mx.where(delta > 0, p / mx.maximum(mx.square(delta), 1), 0)),
+        "JointEnergy": _sum_rows(mx.square(p)),
+        "SumAverage": _sum_rows(p * (i + j)),
+        "SumSquares": vx,
+        # IBSI defines these names as the same quantities, not as alternate formulas.
+        "SumVariance": cluster_tendency,
+    }
 
 
 def _glcm_statistics(counts: mx.array, dtype: mx.Dtype) -> tuple[dict[str, mx.array], mx.array]:
@@ -108,28 +170,38 @@ def _glcm_statistics(counts: mx.array, dtype: mx.Dtype) -> tuple[dict[str, mx.ar
     ux = (sx.astype(dtype) / total_f)[:, None, None]
     vx = _sum_rows(p * mx.square(dx))
     vy = _sum_rows(p * mx.square(dy))
-    scale = mx.sqrt(vx * vy)
-    corr = _sum_rows(p * dx * dy) / (scale + EPS)
     delta = mx.abs(i - j)
-    extra = _glcm_distributions(counts, p, levels, ux, dx, cluster, delta, dtype)
-    difference_average = _sum_rows(p * delta)
+    difference_counts, sum_counts = _glcm_sum_difference_counts(exact, ng)
+    differences = difference_counts.astype(dtype) / total_f[:, None]
+    rows = mx.sum(exact, axis=2)
+    columns = mx.sum(exact, axis=1)
+    row_cells, col_cells = rows[:, :, None], columns[:, None, :]
+    valid_support = (row_cells > 0) & (col_cells > 0)
+    hx = count_entropy(rows, total, dtype)
+    hy = count_entropy(columns, total, dtype)
+    information = mutual_information_bits(
+        exact, total, row_cells, col_cells, valid_support, valid_support, None, dtype,
+    )
+    singleton = (
+        (mx.sum(mx.any(counts > 0, axis=2), axis=1) == 1)
+        | (mx.sum(mx.any(counts > 0, axis=1), axis=1) == 1)
+    )
+    common = glcm_common_features(
+        p, i, j, delta, dx, dy, cluster, ng, vx, vy, singleton, information, hx, hy,
+    )
+    k = mx.arange(ng, dtype=p.dtype)[None, :]
     values = {
-        **extra,
-        "Autocorrelation": _sum_rows(p * i * j),
-        "Contrast": _sum_rows(p * mx.square(delta)),
-        # A singleton marginal is exactly constant, even if its rounded mean is not.
-        "Correlation": mx.where(
-            (mx.sum(mx.any(counts > 0, axis=2), axis=1) == 1)
-            | (mx.sum(mx.any(counts > 0, axis=1), axis=1) == 1), 1, corr,
+        **common,
+        "ClusterShade": cluster_shade(sum_counts, total, dtype),
+        "JointAverage": ux[:, 0, 0],
+        "DifferenceEntropy": count_entropy(difference_counts, total, dtype),
+        "DifferenceVariance": _sum_rows(
+            differences * mx.square(k - common["DifferenceAverage"][:, None])
         ),
-        "DifferenceAverage": difference_average,
-        "Dissimilarity": difference_average,
-        "JointEnergy": _sum_rows(mx.square(p)),
-        "Id": _sum_rows(p / (1 + delta)),
-        "Idm": _sum_rows(p / (1 + mx.square(delta))),
+        "JointEntropy": count_entropy(mx.reshape(exact, (exact.shape[0], -1)), total, dtype),
+        "MaximumProbability": mx.max(p, axis=(1, 2)),
+        "SumEntropy": count_entropy(sum_counts, total, dtype),
     }
-    # IBSI defines these names as the same quantities, not as alternate formulas.
-    values["SumVariance"] = values["ClusterTendency"]
     return values, count > 0
 
 
@@ -289,69 +361,6 @@ def one_minus_exp(y: mx.array) -> mx.array:
     ``y`` in ``[0, 30]`` the worst error is ``9.1e-8`` relative.
     """
     return -mx.expm1(-y)
-
-
-def _glcm_distributions(
-    counts: mx.array,
-    p: mx.array,
-    levels: mx.array,
-    ux: mx.array,
-    dx: mx.array,
-    cluster: mx.array,
-    delta: mx.array,
-    dtype: mx.Dtype,
-) -> dict[str, mx.array]:
-    """GLCM features from integer-derived centered offsets.
-
-    ``dx`` is ``i - mu_x`` and ``cluster`` is ``i + j - mu_x - mu_y``, each rounded once
-    from exact int64 numerators (see ``_glcm_statistics``). The odd ClusterShade moment
-    is evaluated exactly from integer sum-distribution counts (see ``cluster_shade``);
-    including lattices with large gaps between occupied gray levels.
-    """
-    ng = p.shape[1]
-    i, j = levels[None, :, None], levels[None, None, :]
-    exact = counts.astype(mx.int64)
-    total = mx.sum(exact, axis=(1, 2))
-    total_f = mx.maximum(total, 1).astype(dtype)
-    # Sum and difference distributions stay as integer counts until entropy is
-    # evaluated; converting to probabilities first rounds the dominant state to one and
-    # deletes its small positive entropy contribution.
-    difference_counts, sum_counts = _glcm_sum_difference_counts(exact, ng)
-    differences = difference_counts.astype(dtype) / total_f[:, None]
-    rows = mx.sum(exact, axis=2)
-    columns = mx.sum(exact, axis=1)
-    joint_entropy = count_entropy(mx.reshape(exact, (exact.shape[0], -1)), total, dtype)
-    hx = count_entropy(rows, total, dtype)
-    hy = count_entropy(columns, total, dtype)
-    information = _mutual_information_bits(exact, total, rows, columns, dtype)
-    denominator = mx.maximum(hx, hy)
-    mean_difference = _sum_rows(p * delta)
-    k = mx.arange(ng, dtype=p.dtype)[None, :]
-    shade = {"ClusterShade": cluster_shade(sum_counts, total, dtype)}
-    return {
-        **shade,
-        "JointAverage": ux[:, 0, 0],
-        "ClusterProminence": _sum_rows(p * cluster**4),
-        "ClusterTendency": _sum_rows(p * mx.square(cluster)),
-        "DifferenceEntropy": count_entropy(difference_counts, total, dtype),
-        "DifferenceVariance": _sum_rows(differences * mx.square(k - mean_difference[:, None])),
-        # Imc1 = -MI/max(H(px), H(py)); MI is zero for independence and equals HXY
-        # for a diagonal GLCM, so a two-state diagonal is exactly -1.
-        "Imc1": mx.where(
-            denominator > 0,
-            -information / mx.where(denominator > 0, denominator, 1),
-            0,
-        ),
-        "Imc2": mx.sqrt(mx.maximum(one_minus_exp(2 * information), 0)),
-        "Idmn": _sum_rows(p / (1 + mx.square(delta) / ng**2)),
-        "Idn": _sum_rows(p / (1 + delta / ng)),
-        "InverseVariance": _sum_rows(mx.where(delta > 0, p / mx.maximum(mx.square(delta), 1), 0)),
-        "JointEntropy": joint_entropy,
-        "MaximumProbability": mx.max(p, axis=(1, 2)),
-        "SumAverage": _sum_rows(p * (i + j)),
-        "SumEntropy": count_entropy(sum_counts, total, dtype),
-        "SumSquares": _sum_rows(p * mx.square(dx)),
-    }
 
 
 @lru_cache(maxsize=32)

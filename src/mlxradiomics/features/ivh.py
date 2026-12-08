@@ -171,9 +171,21 @@ def _lattice_exponent(origin: float, step: float, levels: int) -> int:
 
 
 def _restore(values: mx.array, exponent: int) -> mx.array:
-    """Multiply by ``2**-exponent`` using two normal float32 power-of-two factors."""
-    first = -exponent // 2
-    return values * ldexp(1.0, first) * ldexp(1.0, -exponent - first)
+    """Multiply by ``2**-exponent`` using normal float32 power-of-two factors."""
+    remaining = -exponent
+    if -126 <= remaining <= 127:
+        return values * ldexp(1.0, remaining) if remaining else values
+    # Bound extreme exponents past the full float32 dynamic range (2**-149..2**128)
+    # so arbitrary direct calls stay O(1) while preserving 0 * 2**k = 0 and inf * 2**-k = inf.
+    if remaining > 384:
+        remaining = 384
+    elif remaining < -384:
+        remaining = -384
+    while remaining:
+        step = max(-126, min(127, remaining))
+        values = values * ldexp(1.0, step)
+        remaining -= step
+    return values
 
 
 def _calibrated_intensities(index: mx.array, origin: float, step: float) -> mx.array:

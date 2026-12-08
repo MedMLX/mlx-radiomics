@@ -220,15 +220,57 @@ def lbp3d_images(
     analysis = tuple(
         mx.conj(mx.array(harmonic, dtype=mx.complex64)) * weights[:, None] for harmonic in harmonics
     )
-    if source_dtype.kind == "f":
+    analysis_all = mx.concatenate(list(analysis), axis=1)
+    degree_slices: list[slice] = []
+    column_offset = 0
+    for harmonic in harmonics:
+        width = harmonic.shape[1]
+        degree_slices.append(slice(column_offset, column_offset + width))
+        column_offset += width
+
+    check_scalars: list[mx.array] = []
+    peak_arr = mx.max(mx.abs(image)) if source_dtype.kind == "f" else None
+    if peak_arr is not None:
+        check_scalars.append(peak_arr)
+    can_check_const = (
+        source_dtype.kind == "f"
+        and (source_dtype.itemsize <= 4 or source_residual is not None)
+    )
+    const_img_arr = (
+        mx.all(image == mx.reshape(image, (-1,))[0]) if can_check_const else None
+    )
+    const_res_arr = (
+        mx.all(source_residual == mx.reshape(source_residual, (-1,))[0])
+        if can_check_const and source_residual is not None
+        else None
+    )
+    for item in (const_img_arr, const_res_arr):
+        if item is not None:
+            check_scalars.append(item)
+    if check_scalars:
+        evaluate(*check_scalars)
+    if peak_arr is not None:
         # The prefilter multiplies samples by six and accumulates a geometric series,
         # so magnitudes near the float32 limit overflow to inf/NaN coefficients. Bits
         # compare samples with their center and kurtosis is amplitude invariant, so an
         # exact power-of-two rescale changes neither; only large images are rescaled to
         # keep subnormal flushing of tiny values unchanged elsewhere.
-        peak = float(cast(float, mx.max(mx.abs(image)).item()))
+        peak = float(cast(float, peak_arr.item()))
         if np.isfinite(peak) and peak >= 2.0**120:
             image = image * (2.0 ** (120 - int(np.frexp(peak)[1])))
+    constant_image = (
+        can_check_const
+        and const_img_arr is not None
+        and bool(const_img_arr.item())
+        and (const_res_arr is None or bool(const_res_arr.item()))
+    )
+    integer_limits: tuple[int, int] | None = None
+    if source_dtype.kind in "iu" and not constant_image:
+        limits = np.iinfo(source_dtype.name)
+        if max(abs(int(limits.min)), abs(int(limits.max))) > 2**24:
+            raise ValueError("LBP3D integer dtype exceeds exact float32 integer range")
+        integer_limits = (int(limits.min), int(limits.max))
+
     coefficients = spline_coefficients(image)
     memory_per_center = max(4096, len(vertices) * (64 + 16 * options.lbp3d.levels))
     batch_size = max(1, options.scratch_mib * 1024**2 // memory_per_center)
@@ -236,16 +278,10 @@ def lbp3d_images(
     kurtosis: list[mx.array] = []
     centers = mx.array(coordinates)
     strides = mx.array([image.shape[1] * image.shape[2], image.shape[2], 1])
-    # A constant field has exact in-domain samples; spline roundoff must not perturb
-    # their ties. Outside the domain, the sampler's zero extension still applies.
-    constant_image = (
-        source_dtype.kind == "f"
-        and (source_dtype.itemsize <= 4 or source_residual is not None)
-        and bool(mx.all(image == mx.reshape(image, (-1,))[0]).item())
-        and (
-            source_residual is None
-            or bool(mx.all(source_residual == mx.reshape(source_residual, (-1,))[0]).item())
-        )
+    shape_limit = mx.array(image.shape) - 1
+    flat_image = mx.reshape(image, (-1,))
+    first_residual = (
+        mx.array(0) if source_residual is None else mx.reshape(source_residual, (-1,))[0]
     )
     reach = float(np.max(np.linalg.norm(vertices, axis=1)))
     host_spline: tuple[NDArray[np.float64], NDArray[np.int64]] | None = None
@@ -255,25 +291,20 @@ def lbp3d_images(
             samples, scale = cubic_samples_with_scale(coefficients, chunk, offsets)
         else:
             samples, scale = cubic_samples(coefficients, chunk, offsets), None
-        original = mx.take(mx.reshape(image, (-1,)), mx.sum(chunk * strides, axis=1))
+        original = mx.take(flat_image, mx.sum(chunk * strides, axis=1))
         # NaN compares false against the center, which would encode a legitimate
         # all-clear bit pattern; invalid interpolation must stop before any decision.
-        if not bool(mx.all(mx.isfinite(samples)).item()):
-            raise ValueError("LBP3D spline samples are not finite for this image")
+        all_finite = mx.all(mx.isfinite(samples))
         if constant_image:
             positions = chunk[:, None, :] + offsets[None, :, :]
-            inside = mx.all((positions >= 0) & (positions <= mx.array(image.shape) - 1), axis=2)
+            inside = mx.all((positions >= 0) & (positions <= shape_limit), axis=2)
             samples = mx.where(inside, original[:, None], 0)
             # In-domain samples tie even with a residual; outside bits depend on sign.
-            low = (mx.array(0) if source_residual is None
-                   else mx.reshape(source_residual, (-1,))[0])
-            nonpositive = (original < 0) | ((original == 0) & (low <= 0))
+            nonpositive = (original < 0) | ((original == 0) & (first_residual <= 0))
             binary = (inside | nonpositive[:, None]).astype(mx.complex64)
+            any_float_ambiguous: mx.array | None = None
         else:
-            if source_dtype.kind in "iu":
-                limits = np.iinfo(source_dtype.name)
-                if max(abs(int(limits.min)), abs(int(limits.max))) > 2**24:
-                    raise ValueError("LBP3D integer dtype exceeds exact float32 integer range")
+            if integer_limits is not None:
                 # The rounded sample, which feeds both the bit (it flips at c - 0.5 for an
                 # integer center c) and the kurtosis, changes at every half-integer. Samples
                 # within the float32 roundoff bound of one are evaluated in float64 on the
@@ -283,22 +314,36 @@ def lbp3d_images(
                 coordinate = mx.max(chunk, axis=1, keepdims=True) + reach
                 threshold_bound = _BOUND_FACTOR * _EPS32 * cast(mx.array, scale) * (1 + coordinate)
                 ambiguous = threshold_margin <= threshold_bound
-                if bool(mx.any(ambiguous).item()):
+                any_ambiguous = mx.any(ambiguous)
+                evaluate(all_finite, any_ambiguous)
+                if not bool(all_finite.item()):
+                    raise ValueError("LBP3D spline samples are not finite for this image")
+                if bool(any_ambiguous.item()):
                     rows, columns = np.nonzero(np.asarray(ambiguous, dtype=np.bool_))
                     if host_spline is None:
                         host_spline = _host_spline(image, coordinates, reach)
                     exact = _rounded_samples_float64(
                         host_spline, coordinates[start : start + batch_size], vertices,
-                        rows, columns, (int(limits.min), int(limits.max)),
+                        rows, columns, integer_limits,
                     )
                     flat = mx.reshape(samples, (-1,))
                     flat[mx.array(rows * samples.shape[1] + columns)] = mx.array(exact)
                     samples = mx.reshape(flat, samples.shape)
                 samples = mx.clip(
                     mx.sign(samples) * mx.floor(mx.abs(samples) + 0.5),
-                    int(limits.min), int(limits.max),
+                    integer_limits[0], integer_limits[1],
                 )
             binary = (samples >= original[:, None]).astype(mx.complex64)
+            if source_dtype.kind == "f":
+                margin = mx.abs(samples - original[:, None])
+                bound = (
+                    64
+                    * 1.1920928955078125e-7
+                    * mx.maximum(mx.maximum(mx.abs(samples), mx.abs(original[:, None])), 1)
+                )
+                any_float_ambiguous = mx.any(margin <= bound)
+            else:
+                any_float_ambiguous = None
         # Center before reduction so a constant ring has exactly zero variance even
         # when summing its repeated value and dividing would move the mean by an ulp.
         sample_offsets = samples - samples[:, :1]
@@ -314,28 +359,24 @@ def lbp3d_images(
         squared = mx.square(centered)
         variance = sum_rows(squared) / samples.shape[1]
         k = sum_rows(mx.square(squared)) / samples.shape[1] / mx.square(variance) - 3
-        margin = mx.abs(samples - original[:, None])
-        bound = (
-            64
-            * 1.1920928955078125e-7
-            * mx.maximum(mx.maximum(mx.abs(samples), mx.abs(original[:, None])), 1)
-        )
-        if (
-            source_dtype.kind == "f"
-            and not constant_image
-            and bool(mx.any(margin <= bound).item())
-        ):
+        c_all = binary @ analysis_all
+        power_all = mx.square(mx.real(c_all)) + mx.square(mx.imag(c_all))
+        results = [mx.sqrt(mx.sum(power_all[:, sl], axis=1)) for sl in degree_slices]
+        batch_eval: list[mx.array] = [*results, k]
+        if integer_limits is None:
+            batch_eval.append(all_finite)
+        if any_float_ambiguous is not None:
+            batch_eval.append(any_float_ambiguous)
+        evaluate(*batch_eval)
+        if integer_limits is None and not bool(all_finite.item()):
+            raise ValueError("LBP3D spline samples are not finite for this image")
+        if any_float_ambiguous is not None and bool(any_float_ambiguous.item()):
             raise ValueError(
                 "LBP3D threshold is ambiguous at float32 precision; "
                 "source float64 spline roundoff can change its binary code"
             )
-        for degree, columns in enumerate(analysis):
-            c = binary @ columns
-            power = mx.real(c) ** 2 + mx.imag(c) ** 2
-            result = mx.sqrt(mx.sum(power, axis=1))
-            evaluate(result)
+        for degree, result in enumerate(results):
             by_level[degree].append(result)
-        evaluate(k)
         kurtosis.append(k)
     for degree, parts in enumerate(by_level, 1):
         yield f"lbp-3D-m{degree}", _scatter(mx.concatenate(parts), centers, image.shape)

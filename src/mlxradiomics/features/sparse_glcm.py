@@ -8,8 +8,12 @@ integer sizes; all counting and feature arithmetic remain on the GPU.
 
 from typing import cast
 
-from mlxradiomics.features.glcm import EPS, cluster_shade, one_minus_exp
-from mlxradiomics.numerics.count_statistics import count_entropy, log1p
+from mlxradiomics.features.glcm import (
+    cluster_shade,
+    glcm_common_features,
+    mutual_information_bits,
+)
+from mlxradiomics.numerics.count_statistics import count_entropy
 from mlxradiomics.numerics.eigen import maximal_correlation
 from mlxradiomics.numerics.protocols import IndexedAddition
 from mlxradiomics.numerics.reduction import compensated_sum_rows, sum_rows
@@ -47,87 +51,73 @@ def _row_statistics(
     columns = _marginal(j - 1, counts, ng)
     differences = _marginal(mx.abs(i - j), counts, ng)
     sums = _marginal(i + j - 2, counts, 2 * ng - 1)
-    p = counts.astype(mx.float32) / n
+    p = (counts.astype(mx.float32) / n)[None, :]
     sx, sy = mx.sum(exact * i), mx.sum(exact * j)
-    dx, dy = (
-        (i * safe_total - sx).astype(mx.float32) / n,
-        (j * safe_total - sy).astype(mx.float32) / n,
-    )
-    cluster = ((i + j) * safe_total - sx - sy).astype(mx.float32) / n
+    dx = ((i * safe_total - sx).astype(mx.float32) / n)[None, :]
+    dy = ((j * safe_total - sy).astype(mx.float32) / n)[None, :]
+    cluster = (((i + j) * safe_total - sx - sy).astype(mx.float32) / n)[None, :]
     delta_integer = mx.abs(i - j)
-    delta = delta_integer.astype(mx.float32)
-
-    def reduce(values: mx.array) -> mx.array:
-        return sum_rows(values[None, :])[0]
+    delta = delta_integer.astype(mx.float32)[None, :]
 
     def entropy(values: mx.array) -> mx.array:
-        return count_entropy(values[None, :], total[None], mx.float32)[0]
+        return count_entropy(values[None, :], total[None], mx.float32)
 
-    vx, vy = reduce(p * mx.square(dx)), reduce(p * mx.square(dy))
+    vx, vy = sum_rows(p * mx.square(dx)), sum_rows(p * mx.square(dy))
     hx, hy = entropy(rows), entropy(columns)
-    row_cells, column_cells = rows[(i - 1).astype(mx.int32)], columns[(j - 1).astype(mx.int32)]
-    denominator_int = row_cells.astype(mx.int64) * column_cells.astype(mx.int64)
-    denominator = mx.maximum(denominator_int, 1).astype(mx.float32)
-    residual = exact * total - denominator_int
-    ratio = residual.astype(mx.float32) / denominator
-    quotient = counts.astype(mx.float32) * n / denominator
-    logs = mx.where(quotient > 0.5, log1p(ratio), mx.log(mx.maximum(quotient, 1e-38)))
-    direct = compensated_sum_rows(mx.where(counts > 0, counts * logs, 0)[None, :])[0] / n
+    row_cells = rows[(i - 1).astype(mx.int32)].astype(mx.int64)[None, :]
+    col_cells = columns[(j - 1).astype(mx.int32)].astype(mx.int64)[None, :]
+    support = (counts > 0)[None, :]
     # Near independence, all cells in the product support must be occupied;
     # missing cells have ratio=-1 and therefore cannot use the Taylor series.
     full_support = mx.sum((counts > 0).astype(mx.int64)) == (
         mx.sum((rows > 0).astype(mx.int64)) * mx.sum((columns > 0).astype(mx.int64))
     )
-    use_series = full_support & (mx.max(mx.where(counts > 0, mx.abs(ratio), 0)) <= 0.5)
-    small_ratio = mx.where(use_series, ratio, 0)
-    polynomial = mx.zeros_like(small_ratio)
-    for order in range(24, 1, -1):
-        polynomial = small_ratio * polynomial + (1.0 / order if order % 2 else -1.0 / order)
-    linear = reduce(mx.where(counts > 0, mx.square(residual.astype(mx.float32)) / denominator, 0))
-    linear = linear / (n * n)
-    correction = reduce(counts * mx.square(small_ratio) * polynomial) / n
-    information = mx.where(use_series, linear + correction, direct) / 0.6931471805599453
-    mean_difference = reduce(p * delta)
+    information = mutual_information_bits(
+        exact[None, :],
+        total[None],
+        row_cells,
+        col_cells,
+        support,
+        support,
+        full_support,
+        mx.float32,
+        direct_sum=compensated_sum_rows,
+    )
+    singleton = (
+        (mx.sum((rows > 0).astype(mx.int32)) == 1)
+        | (mx.sum((columns > 0).astype(mx.int32)) == 1)
+    )[None]
+    common = glcm_common_features(
+        p,
+        i.astype(mx.float32)[None, :],
+        j.astype(mx.float32)[None, :],
+        delta,
+        dx,
+        dy,
+        cluster,
+        ng,
+        vx,
+        vy,
+        singleton,
+        information,
+        hx,
+        hy,
+    )
     centered_difference = (
         (delta_integer * safe_total - mx.sum(exact * delta_integer)).astype(mx.float32) / n
-    )
+    )[None, :]
     all_values = {
-        "Autocorrelation": reduce(p * i.astype(mx.float32) * j.astype(mx.float32)),
-        # Eager ``**4`` is Metal ``pow``, biased high; mx.compile gives the dense path
-        # this same square of a square.
-        "ClusterProminence": reduce(p * mx.square(mx.square(cluster))),
+        **{name: value[0] for name, value in common.items()},
         "ClusterShade": cluster_shade(sums.astype(mx.int64)[None, :], total[None], mx.float32)[0],
-        "ClusterTendency": reduce(p * mx.square(cluster)),
-        "Contrast": reduce(p * mx.square(delta)),
-        "Correlation": mx.where(
-            (mx.sum((rows > 0).astype(mx.int32)) == 1)
-            | (mx.sum((columns > 0).astype(mx.int32)) == 1),
-            1,
-            reduce(p * dx * dy) / (mx.sqrt(vx * vy) + EPS),
-        ),
-        "DifferenceAverage": mean_difference,
-        "DifferenceEntropy": entropy(differences),
+        "DifferenceEntropy": entropy(differences)[0],
         # An eager float32 ``**`` lowers to Metal ``pow``, which is not correctly rounded
         # on every Apple GPU (0.5**2 gives 0.24999997 on M1); squaring by multiplication
         # keeps an exact centered offset's square exact.
-        "DifferenceVariance": reduce(p * mx.square(centered_difference)),
-        "Dissimilarity": mean_difference,
-        "Id": reduce(p / (1 + delta)),
-        "Idm": reduce(p / (1 + mx.square(delta))),
-        "Idmn": reduce(p / (1 + mx.square(delta) / float(ng) ** 2)),
-        "Idn": reduce(p / (1 + delta / float(ng))),
-        "Imc1": mx.where(
-            mx.maximum(hx, hy) > 0, -information / mx.maximum(mx.maximum(hx, hy), 1e-38), 0
-        ),
-        "Imc2": mx.sqrt(mx.maximum(one_minus_exp(2 * information), 0)),
-        "InverseVariance": reduce(mx.where(delta > 0, p / mx.maximum(mx.square(delta), 1), 0)),
+        "DifferenceVariance": sum_rows(p * mx.square(centered_difference))[0],
         "JointAverage": sx.astype(mx.float32) / n,
-        "JointEnergy": reduce(mx.square(p)),
-        "JointEntropy": entropy(counts),
+        "JointEntropy": entropy(counts)[0],
         "MaximumProbability": mx.max(p),
-        "SumAverage": reduce(p * (i + j).astype(mx.float32)),
-        "SumEntropy": entropy(sums),
-        "SumSquares": vx,
+        "SumEntropy": entropy(sums)[0],
     }
     all_values["SumVariance"] = all_values["ClusterTendency"]
     if "MCC" in features:
