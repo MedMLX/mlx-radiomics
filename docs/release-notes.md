@@ -4,51 +4,32 @@
 
 ## 1.3.0
 
-### Breaking changes
+Adds 3D moment-invariant features, per-lesion ROI extraction, and numerical fixes for high gray-level counts and float32 powers.
 
-**Remove checks for `FFT_AVAILABLE` and `FFT_DISABLED_REASON` before selecting Simoncelli or Riesz.** These constants are gone from `mlxradiomics.filters`. The package requires MLX 0.32.5, which supports both filters.
+### Highlights
+- **Ten 3D moment-invariant features.** The new `momentinvariant` family adds five shape and five intensity ROI features matching PySERA, bringing the feature catalog to 200 names.
+- **Per-lesion ROI feature extraction.** Extract features for each connected lesion of a mask label with `extract_lesions` or `extract_lesions_files`, ordered largest first, and get the corresponding label map with `label_lesions`.
 
 ### Fixes
+- **GLCM `MCC` works above 3,964 gray levels.** High gray-level ROIs no longer fail when the eigensolver exceeds Metal threadgroup memory.
+- **LBP2D honors `force2Ddimension` with `force2D` off.** LBP2D previously defaulted to axis 0 in this case; from Python, select the plane with `LBP2DSettings.axis`.
+- **More accurate float32 integer powers.** First-order, histogram, texture, LBP3D kurtosis, gradient magnitude, Square, and Riesz calculations now multiply instead of calling Metal's power function, so affected values can change in their last digits.
+- **Corrected GLCM `Imc2` calculation.** Uses the fixed GPU `expm1` in MLX 0.32.5; values can change in their last digits.
 
-**GLCM `MCC` works above 3,964 gray levels.** The eigensolver now uses device memory when its scratch vectors exceed Metal's threadgroup memory.
-
-**`force2Ddimension` sets the LBP2D plane even when `force2D` is off.** LBP2D previously used axis 0 in this case. Use `LBP2DSettings.axis` to select the plane from Python.
-
-**Float32 moments and derived images use multiplication for integer powers.** This avoids rounding errors from Metal's power function in first-order, histogram and texture moments, LBP3D kurtosis, gradient magnitude, Square and Riesz. Affected results can change in their last digits.
-
-**GLCM `Imc2` uses the corrected GPU `expm1` in MLX 0.32.5.** Values can change in their last digits.
-
-### New
-
-**The `momentinvariant` family adds ten 3D ROI features.** Five describe shape and five describe intensity, using the moment invariants defined in PySERA. The feature catalog now has 200 names.
-
-**Extract ROI features for each connected lesion of a mask label.** Use `extract_lesions` for arrays or `extract_lesions_files` for files. Results are ordered largest first. Use `label_lesions` to get the corresponding label map.
+### Upgrade notes
+- **Removed `FFT_AVAILABLE` and `FFT_DISABLED_REASON`.** Remove checks for these constants from `mlxradiomics.filters` before selecting Simoncelli or Riesz filters.
+- Requires MLX 0.32.5 (supports both Simoncelli and Riesz filters).
 
 ## 1.2.1
 
-**Simoncelli and Riesz filtering now runs.** 1.2.0 pinned MLX 0.32.4, whose batched Metal FFT can write past its output buffer, so it refused both filters with `ValueError`. 1.2.1 requires [MLX 0.32.5](https://github.com/ml-explore/mlx/releases/tag/v0.32.5), which fixes the FFT, and runs both Riesz bases and steered variants.
+Enables Simoncelli and Riesz filtering, including both Riesz bases and steered variants. 1.2.0 refused both filters with `ValueError` due to a batched Metal FFT bug in MLX 0.32.4; 1.2.1 updates the requirement to [MLX 0.32.5](https://github.com/ml-explore/mlx/releases/tag/v0.32.5) for the fix.
 
 ## 1.2.0
 
-### Fixes
+Speeds up voxel-map and ROI radiomics extraction by up to 168.6×, cuts peak memory for large derived images, and hardens input validation and texture arithmetic.
 
-**Incomplete NIfTI images and masks raise `ValueError`.** This covers files shorter than their header declares and compressed files with a damaged gzip stream.
-
-**Invalid parameters fail before extraction.** Empty `featureClass` lists, repeated YAML keys, and unsupported NumPy scalar types now produce errors that name the offending field or key. IVH errors specify the integer intensity and range-bound requirements.
-
-**Export and study errors preserve completed work.** A failed scratch write raises `OSError`. If a case exceeds the ROI working-memory budget, `run_study` records the failure and continues. Scratch errors name `scratch_dir` or `max_scratch_mib`.
-
-**Undefined shape features return NaN.** This covers `shape_CentreOfMassShift` when the intensity sum is zero and approximate enclosing ellipsoid densities for rank-deficient ROIs.
-
-**Texture arithmetic handles large gray-level counts.** NGTDM contrast avoids integer overflow at 46,342 or more occupied levels. Texture variances square by multiplication, and ROI GLCM MCC uses a new Metal eigensolver. The two arithmetic changes can affect the last digits of previously computed features.
-
-**LBP3D resolves near-threshold samples in integer CT and MR ROIs.** Samples close to a rounding boundary are evaluated in float64 with SciPy. An exact tie still raises `ValueError`.
-
-### Faster
-
-Voxel texture maps use fused Metal kernels and share zone labels when their
-domains match. ROI extraction batches texture directions and limits filter
-output to the required window.
+### Performance
+- **Much faster voxel-map and ROI extraction.** Warm medians from six paired rounds on an Apple M5 Max ([benchmark inputs and measurements](https://github.com/MedMLX/mlx-radiomics/blob/v1.2.0/docs/technical.md#120-extraction-timings)):
 
 | Workload | 1.1.0 warm | 1.2.0 warm | Speedup |
 | --- | ---: | ---: | ---: |
@@ -60,19 +41,28 @@ output to the required window.
 | HCC liver, 107 ROI features | 229.9 ms | 115.0 ms | 2.00× |
 | HCC tumor crop, three radius-two texture maps | 29.0 ms | 25.2 ms | 1.15× |
 
-Warm medians from six paired rounds on an Apple M5 Max.
+- **Lower peak memory on large derived images.** LoG, Laws, and separable wavelet filters use smaller intermediate buffers; three wavelet bands on a full HCC CT add 4.63 GiB to peak process memory instead of 21.11 GiB on an M5 Max.
 
-### Lower memory
-
-**Large derived images use smaller intermediate buffers.** Recursive LoG filters along native axes, Laws pools rotations as they are evaluated, and separable wavelets run in slabs. Three wavelet bands on a full HCC CT added 4.63 GiB to peak process memory, down from 21.11 GiB on an M5 Max.
-
-[Benchmark inputs and measurements](https://github.com/MedMLX/mlx-radiomics/blob/v1.2.0/docs/technical.md#120-extraction-timings)
+### Fixes
+- **Incomplete NIfTI inputs raise `ValueError`.** Files shorter than their header declares and compressed files with a damaged gzip stream now fail immediately.
+- **Invalid parameters fail before extraction.** Empty `featureClass` lists, repeated YAML keys, and unsupported NumPy scalar types now name the offending field or key, and IVH errors state the integer intensity and range-bound requirements.
+- **Export and study runs preserve completed work on error.** Failed scratch writes raise `OSError` naming `scratch_dir` or `max_scratch_mib`. If a case exceeds the ROI working-memory budget, `run_study` records the failure and continues.
+- **Undefined shape features return NaN.** `shape_CentreOfMassShift` with a zero intensity sum and approximate enclosing ellipsoid densities for rank-deficient ROIs now return NaN.
+- **Texture arithmetic handles large gray-level counts.** NGTDM contrast avoids integer overflow at 46,342 or more occupied levels; squaring texture variances by multiplication and the new Metal ROI GLCM MCC eigensolver can change the last digits of prior results.
+- **LBP3D resolves near-threshold samples in integer CT and MR ROIs.** Samples near a rounding boundary evaluate in float64 with SciPy, while exact ties still raise `ValueError`.
 
 ## 1.1.0
 
-### Breaking changes
+Adds float32 voxel-map storage, cuts input memory and multi-label study I/O, and moves runner outputs to the shared `medmlx-core` 0.3 `RunResult` contract.
 
-**`mlxradiomics.medmlx.run` returns a `medmlx_core.outputs.RunResult`: `outputs` by role, `artifacts` and `details`.** `outputs` maps each role to a path: `features` (JSON report), `features_table` (CSV, ROI mode) and one role per map in voxel mode. The `files` key is gone, and `run_study` rows carry `outputs` and `artifacts` in its place (both `None` for a failed case). `run` is also importable from `mlxradiomics`.
+### Highlights
+- **Half-size float32 voxel maps.** Pass `map_dtype="float32"` to `extract` or `extract_files` in voxel mode to cut storage in half with the same values, special values, and zero background (default remains float64).
+- **Lower peak memory when reading NIfTI inputs.** Input validation no longer loads the full scaled volume at once, cutting peak RSS from 179 MB to 82 MB in source validation over three image and mask pairs.
+- **Skips unused buffers on non-texture selections.** Shape, raw first-order, local intensity, and IVH extractions no longer allocate an all-zero int32 volume.
+- **Faster multi-label studies.** `run_study` reads each case's image and mask once and reuses them for every label of that case.
+
+### Upgrade notes
+- **Runner outputs move to `RunResult`.** `run` (now also importable from `mlxradiomics`) returns a `medmlx_core.outputs.RunResult` with role-keyed outputs, artifacts, and details instead of `files`. `run_study` rows make the same switch (both `outputs` and `artifacts` are `None` for a failed case):
 
 ```diff
 -result["files"]["features_json"]
@@ -83,56 +73,27 @@ Warm medians from six paired rounds on an Apple M5 Max.
 +result["outputs"][name]
 ```
 
-**`temporary_dir` and `max_temporary_mib` are now `scratch_dir` and `max_scratch_mib`** in `run`, `export`, `export_files` and `run_study`.
+- **Renamed scratch-directory options.** `temporary_dir` and `max_temporary_mib` are now `scratch_dir` and `max_scratch_mib`. The rename applies to `run`, `export`, `export_files`, and `run_study`:
 
 ```diff
--export_files(..., temporary_dir="/Volumes/fast", max_temporary_mib=4096)
-+export_files(..., scratch_dir="/Volumes/fast", max_scratch_mib=4096)
+-export_files(..., voxel=True, temporary_dir="/Volumes/fast", max_temporary_mib=4096)
++export_files(..., voxel=True, scratch_dir="/Volumes/fast", max_scratch_mib=4096)
 ```
 
-**Requires `medmlx-core>=0.3,<0.4`** (1.0.1 required `>=0.2.6,<0.3`).
-
-### New
-
-**`extract` and `extract_files` accept `map_dtype="float32"` in voxel mode**, which retains maps at half the storage with the same values, special values and zero background. The default stays float64.
-
-### Lower memory
-
-**Reading NIfTI inputs peaks lower.** The finiteness check reads in 16 MiB blocks instead of loading the whole scaled volume; source validation peak RSS fell from 179 to 82 MB over three image and mask pairs on a DGX Spark.
-
-**Selections that read no gray-level lattice (shape, raw first-order statistics, local intensity, IVH) no longer allocate an all-zero int32 volume.**
-
-### Faster
-
-**`run_study` reads each case's image and mask once and reuses them for every label of that case.**
+- Requires `medmlx-core>=0.3,<0.4` (up from `>=0.2.6,<0.3`).
 
 ## 1.0.1
 
-The README and getting-started guide install with
-`uv pip install "mlxradiomics>=1.0.1"`, matching medmlx.org. There are no code
-changes; 1.0.0 users do not need to upgrade.
+Updates the README and getting-started install command to `uv pip install "mlxradiomics>=1.0.1"` to match medmlx.org. There are no code changes, so 1.0.0 users do not need to upgrade.
 
 ## 1.0.0
 
-First stable release. mlxradiomics extracts radiomics features and voxel maps on
-the Apple Silicon GPU with native MLX, using PyRadiomics feature names and
-parameter files with IBSI conventions by default.
+First stable release of `mlxradiomics`, extracting 190 radiomics features and voxel maps on Apple Silicon with native MLX using IBSI definitions by default. Supports array and NIfTI/NRRD inputs, derived image filters, configurable conventions, and a MedMLX runner, with optional figure export via the `viz` extra. Simoncelli and Riesz filters are unavailable in 1.0.0.
 
-- **Four entry points.** `extract`, `extract_files`, `export` and `export_files`
-  cover arrays and NIfTI/NRRD files, in memory and on disk, with one settings and
-  result contract.
-- **190 features.** All 116 non-deprecated PyRadiomics features plus IBSI
-  intensity-histogram, intensity-volume histogram, local intensity, NGLDM and GLDZM
-  families, in ROI and voxel mode.
-- **Derived images.** Original, square, square root, logarithm, exponential,
-  gradient, wavelet, LoG, LBP2D, LBP3D, mean, Laws, Gabor and separable wavelet
-  images, each with typed per-filter options.
-- **Configurable conventions.** Kurtosis, shape covariance divisor, NGTDM singular
-  cases, fixed-bin-size origin and other definitions are individual `Settings`
-  fields; see the [Python guide](guide/python-api.md#conventions).
-- **Voxel maps.** Stream maps to a sink, or export float32 NIfTI maps with bounded
-  host storage.
-- **MedMLX runner.** `mlxradiomics.medmlx.run` reads files and writes a JSON/CSV
-  report or maps; see the [runner guide](guide/runner.md).
-- **Figures.** The optional `viz` extra exports feature-map figures as
-  PNG, PDF or SVG.
+### Install
+
+```sh
+uv pip install mlxradiomics
+```
+
+See the [README](https://github.com/MedMLX/mlx-radiomics/blob/v1.0.0/README.md), [Python guide](https://github.com/MedMLX/mlx-radiomics/blob/main/docs/guide/python-api.md#conventions), [runner guide](https://github.com/MedMLX/mlx-radiomics/blob/main/docs/guide/runner.md), and [Limits](https://github.com/MedMLX/mlx-radiomics/blob/main/docs/guide/limits.md).
