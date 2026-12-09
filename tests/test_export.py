@@ -11,7 +11,7 @@ from medmlx_core.errors import InvalidInputError
 from numpy.typing import NDArray
 from radiomics_reference.real_images import hcc_crop
 
-from mlxradiomics import Settings, export, export_files, extract_files
+from mlxradiomics import Settings, export, export_files, extract_files, extract_lazy_files
 from mlxradiomics.config.transforms import (
     ImageType,
     LoGSettings,
@@ -110,6 +110,27 @@ def test_export_derived_maps_match_in_memory_values(tmp_path: Path) -> None:
         assert written.origin == source.origin
         assert written.direction == source.direction
         assert written.array.dtype == np.float32
+
+
+def test_lazy_file_maps_match_dense_and_survive_context_exit(tmp_path: Path) -> None:
+    image, mask, _, _ = _inputs(tmp_path)
+    settings = Settings(features=("firstorder_Mean", "glcm_Contrast"), normalize=True)
+    transforms = TransformSettings(image_types=(ImageType.ORIGINAL, ImageType.SQUARE))
+    expected = extract_files(image, mask, settings=settings, transforms=transforms,
+                             mode="voxel", map_dtype="float32")
+    with extract_lazy_files(image, mask, settings=settings, transforms=transforms,
+                            scratch_dir=tmp_path) as result:
+        assert result.metadata == expected.metadata
+        assert list(result.features) == list(expected.features)
+        for name in reversed(list(expected.features)):
+            np.testing.assert_array_equal(result.features[name], expected.features[name])
+        first = next(iter(result.features))
+        kept = result.features[first]
+        with pytest.raises(KeyError):
+            _ = result.features["unknown"]
+    np.testing.assert_array_equal(kept, expected.features[first])
+    with pytest.raises(ValueError, match="closed"):
+        _ = result.features[first]
 
 
 def test_export_refuses_overwrite_and_keeps_previous_outputs(tmp_path: Path) -> None:

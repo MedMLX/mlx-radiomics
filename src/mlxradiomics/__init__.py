@@ -37,6 +37,8 @@ if TYPE_CHECKING:
     from mlxradiomics.workflows.exporting import export_files as export_files
     from mlxradiomics.workflows.extraction import extract as extract
     from mlxradiomics.workflows.extraction import extract_files as extract_files
+    from mlxradiomics.workflows.lazy import extract_lazy as extract_lazy
+    from mlxradiomics.workflows.lazy import extract_lazy_files as extract_lazy_files
     from mlxradiomics.workflows.lesions import extract_lesions as extract_lesions
     from mlxradiomics.workflows.lesions import extract_lesions_files as extract_lesions_files
 
@@ -60,6 +62,8 @@ __all__ = [
     "export_files",
     "extract",
     "extract_files",
+    "extract_lazy",
+    "extract_lazy_files",
     "extract_lesions",
     "extract_lesions_files",
     "label_lesions",
@@ -80,6 +84,8 @@ _EXPORT_MODULES = {
     "VoxelSinkFactory": "contracts.types",
     "extract": "workflows.extraction",
     "extract_files": "workflows.extraction",
+    "extract_lazy": "workflows.lazy",
+    "extract_lazy_files": "workflows.lazy",
     "extract_lesions": "workflows.lesions",
     "extract_lesions_files": "workflows.lesions",
     "label_lesions": "imaging.lesions",

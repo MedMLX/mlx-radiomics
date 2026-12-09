@@ -20,6 +20,8 @@ modules
 
 .. autofunction:: extract
 .. autofunction:: extract_files
+.. autofunction:: extract_lazy
+.. autofunction:: extract_lazy_files
 .. autofunction:: export
 .. autofunction:: export_files
 .. autofunction:: extract_lesions

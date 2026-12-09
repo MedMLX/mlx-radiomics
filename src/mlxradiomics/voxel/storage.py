@@ -33,6 +33,7 @@ class VoxelMapStore:
     directory: Path
     max_temporary_bytes: int | None
     reserve_free_bytes: int = 0
+    spool_offset: int = 0
     count: int = 0
     spooled_bytes: int = 0
     _mapping: mmap.mmap | None = field(default=None, init=False)
@@ -40,7 +41,7 @@ class VoxelMapStore:
     def check_capacity(self, additional: int) -> None:
         """Admit logical scratch growth; concurrent disk consumption can still cause I/O errors."""
         dense_bytes = prod(self.shape) * 4
-        needed = dense_bytes + self.spooled_bytes + additional
+        needed = dense_bytes + self.spool_offset + self.spooled_bytes + additional
         if self.max_temporary_bytes is not None and needed > self.max_temporary_bytes:
             raise ValueError(
                 f"voxel export scratch needs {needed} bytes, exceeding "
@@ -115,20 +116,26 @@ class VoxelMapStore:
                 self.dense.fileno(), 0, access=mmap.ACCESS_WRITE, trackfd=False,
             )
             output = np.ndarray(self.shape, dtype=np.float32, buffer=self._mapping)
-            flat = output.reshape(-1)
-            position, remaining = 0, self.count
-            while remaining:
-                self.spool.seek(position)
-                size = int(np.fromfile(self.spool, dtype=np.int64, count=1)[0])
-                base = self.spool.tell()
-                indices = np.fromfile(self.spool, dtype=np.int64, count=size)
-                self.spool.seek(base + size * (8 + 4 * index))
-                values = np.fromfile(self.spool, dtype=np.float32, count=size)
-                flat[indices] = values
-                position = base + size * (8 + 4 * len(self.names))
-                remaining -= size
+            self.read_into(index, output)
             # Consumers read this live mapping; scratch durability is unnecessary before discard.
             yield name, output
+
+    def read_into(self, index: int, output: NDArray[np.float32]) -> None:
+        """Scatter one feature column into a zero-initialized map.
+
+        Positional reads let callers expand independent maps concurrently from the spool.
+        """
+        descriptor = self.spool.fileno()
+        flat = output.reshape(-1)
+        position, remaining = self.spool_offset, self.count
+        while remaining:
+            size = int(np.frombuffer(os.pread(descriptor, 8, position), dtype=np.int64)[0])
+            base = position + 8
+            indices = np.frombuffer(os.pread(descriptor, size * 8, base), dtype=np.int64)
+            offset = base + size * (8 + 4 * index)
+            flat[indices] = np.frombuffer(os.pread(descriptor, size * 4, offset), dtype=np.float32)
+            position = base + size * (8 + 4 * len(self.names))
+            remaining -= size
 
     def close(self) -> None:
         """Release the active mapping, including when an iterator was abandoned."""

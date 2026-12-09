@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+`extract_lazy` and `extract_lazy_files` extract voxel features once and build each float32 map when it is read. Reading 24 maps of a 512 × 512 × 99 CT peaked at 0.9 GB instead of 3.2 GB on an M5 Max.
+
 ## 1.3.0
 
 Adds 3D moment-invariant features, per-lesion ROI extraction, and numerical fixes for high gray-level counts and float32 powers.

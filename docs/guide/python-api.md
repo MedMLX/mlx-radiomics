@@ -7,6 +7,7 @@ settings and result contract.
 | --- | --- | --- | --- |
 | ROI features | `extract(image, mask)` | `extract_files(image_path, mask_path)` | `Result[float]` |
 | Voxel maps in memory | `extract(image, mask, mode="voxel")` | `extract_files(image_path, mask_path, mode="voxel")` | `Result[NDArray[np.float64]]` |
+| Voxel maps read one at a time | `with extract_lazy(image, mask) as result` | `with extract_lazy_files(image_path, mask_path) as result` | `Result[NDArray[np.float32]]`; each lookup builds one map |
 | Voxel maps on disk | `export(image, mask, output_dir)` | `export_files(image_path, mask_path, output_dir)` | `MapExport(report, maps, metadata)` |
 | ROI features per connected lesion | `extract_lesions(image, mask)` | `extract_lesions_files(image_path, mask_path)` | `tuple[Lesion, ...]` |
 
