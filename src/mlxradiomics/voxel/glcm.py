@@ -6,8 +6,8 @@ an ``Ng x Ng`` matrix per center and direction and evaluates every feature with
 generic array operations over all ``Ng**2`` cells. Here one thread builds the
 occupied cells of one center's matrix for one direction and evaluates the requested
 ordinary features from them; a second thread per center averages the directions.
-Features linear in pair counts sum their integer numerators and average
-directions in one thread per center, without constructing the matrix.
+Features linear in pair counts sum their integer numerators directly. For larger
+windows, adjacent centers reuse the overlapping pairs of each direction.
 
 Arithmetic contracts of the dense path are retained or tightened:
 
@@ -32,7 +32,7 @@ Arithmetic contracts of the dense path are retained or tightened:
 
 The dense path forms float32 probabilities before reducing over all matrix cells.
 Occupied-count kernels support windows up to 27 voxels. Pair means support windows
-up to 125 voxels when their integer numerators fit.
+up to 729 voxels when their integer numerators fit.
 """
 
 from __future__ import annotations
@@ -65,7 +65,9 @@ _PAIR_NUMERATORS = {
     "SumAverage": ("i + j", "2 * (i + j)"),
 }
 MAX_WINDOW = 27
-_PAIR_MEAN_MAX_WINDOW = 125
+PAIR_TABLE_WINDOW = 125
+_PAIR_MEAN_MAX_WINDOW = 729
+_RUN = 4
 _INT64_LIMIT = 2**62
 
 
@@ -301,6 +303,77 @@ def _pair_mean_kernel(
             }}
         }}
         {stores}
+        """,
+    ))
+
+
+@lru_cache(maxsize=64)
+def _rolling_pair_kernel(
+    local_shape: tuple[int, ...], symmetric: bool, slots: tuple[int, ...],
+) -> MetalKernel:
+    """Update the two boundary planes of each direction's valid pair origins."""
+    ndim = len(local_shape)
+    rx, ry, rz = (side // 2 for side in (*local_shape[::-1], 1)[:3])
+    reset = "\n".join(f"total_{k} = 0;" for k in range(len(slots)))
+    totals = "\n".join(f"long total_{k} = 0;" for k in range(len(slots)))
+    increments = "\n".join(
+        f"total_{k} += sign * ({_PAIR_NUMERATORS[_ORDINARY[slot]][symmetric]});"
+        for k, slot in enumerate(slots)
+    )
+    stores = "\n".join(
+        f"values[t * {len(slots)} + {k}] = n ? q_div(total_{k}, n) : NAN;"
+        for k in range(len(slots))
+    )
+    return cast(MetalKernel, mx.fast.metal_kernel(
+        name="mlxradiomics_rolling_pair_means",
+        input_names=["bins", "mask", "centers", "dims", "offsets"],
+        output_names=["values", "active"],
+        header=KERNEL_HEADER,
+        source=f"""
+        constexpr int D = {ndim};
+        uint d = thread_position_in_grid.y;
+        size_t first = size_t(thread_position_in_grid.x) * {_RUN};
+        int3 shape(dims[D-1], dims[D-2], {"dims[0]" if ndim == 3 else "1"});
+        auto off = offsets + d * D;
+        int3 step(off[D-1], off[D-2], {"off[0]" if ndim == 3 else "0"});
+        long stride = (long(step.z) * shape.y + step.y) * shape.x + step.x;
+        int3 radius({rx}, {ry}, {rz});
+        // Both ends of a pair have to fit in the window and in the image.
+        int3 low = max(-radius, -radius - step), high = min(radius, radius - step);
+        int3 begin = max(int3(0), -step), end = min(shape, shape - step);
+        int3 previous(0);
+        long n = 0;
+        {totals}
+        for (size_t row = first; row < min(first + {_RUN}, size_t(centers_shape[0])); ++row) {{
+            auto p = centers + row * D;
+            int3 c(p[D-1], p[D-2], {"p[0]" if ndim == 3 else "0"});
+            bool slide = row > first && all(c == previous + int3(1, 0, 0));
+            previous = c;
+            if (!slide) {{
+                n = 0;
+                {reset}
+            }}
+            int3 lo = max(begin, c + low), hi = min(end, c + high + 1);
+            for (int z = lo.z; z < hi.z; ++z) {{
+                for (int y = lo.y; y < hi.y; ++y) {{
+                    int base = (z * shape.y + y) * shape.x;
+                    for (int q = 0; q < (slide ? 2 : hi.x - lo.x); ++q) {{
+                        int x = slide ? (q ? c.x + high.x : c.x + low.x - 1) : lo.x + q;
+                        if (x < begin.x || x >= end.x) continue;
+                        int a = base + x, b = int(a + stride);
+                        if (!mask[a] || !mask[b]) continue;
+                        long i = bins[a], j = bins[b];
+                        long delta = i > j ? i - j : j - i;
+                        long sign = slide && !q ? -1 : 1;
+                        n += sign * {2 if symmetric else 1};
+                        {increments}
+                    }}
+                }}
+            }}
+            size_t t = row * offsets_shape[0] + d;
+            active[t] = int(n);
+            {stores}
+        }}
         """,
     ))
 
@@ -719,16 +792,23 @@ def local_glcm(
         slots = tuple(
             sorted({_ORDINARY.index(_ALIASES.get(name, name)) for name in ordinary})
         )
-        if pair_means_only(ordinary):
+        pairs = pair_means_only(ordinary)
+        if pairs and prod(local_shape) <= PAIR_TABLE_WINDOW:
             [averaged] = _pair_mean_kernel(local_shape, offsets, symmetric, slots)(
                 inputs=inputs, grid=(batch, 1, 1), threadgroup=(64, 1, 1),
                 output_shapes=[(len(slots), batch)], output_dtypes=[mx.float32],
             )
         else:
-            kernel = _direction_kernel(local_shape, offsets, symmetric, slots)
+            if pairs:
+                kernel = _rolling_pair_kernel(local_shape, symmetric, slots)
+                extra = mx.array(offsets, dtype=mx.int32)
+                grid = ((batch + _RUN - 1) // _RUN, directions, 1)
+            else:
+                kernel = _direction_kernel(local_shape, offsets, symmetric, slots)
+                extra = mx.array([gray_levels], dtype=mx.int32)
+                grid = (batch * directions, 1, 1)
             values, active = kernel(
-                inputs=[*inputs, mx.array([gray_levels], dtype=mx.int32)],
-                grid=(batch * directions, 1, 1), threadgroup=(64, 1, 1),
+                inputs=[*inputs, extra], grid=grid, threadgroup=(64, 1, 1),
                 output_shapes=[(batch * directions, len(slots)), (batch * directions,)],
                 output_dtypes=[mx.float32, mx.int32],
             )

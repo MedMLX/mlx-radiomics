@@ -115,17 +115,49 @@ def test_fused_maps_match_dense_maps(case: str, monkeypatch: pytest.MonkeyPatch)
         _assert_close(fused[name][roi], dense[name][roi], name)
 
 
+@pytest.mark.parametrize(("case", "radius", "levels"), [
+    ("levels-holes", 3, 32), ("unmasked", 2, 64), ("plane-radius2", 2, 33),
+    ("force2d", 1, 16), ("levels-holes", 2, 65),
+])
+def test_voxel_histograms_match_clipped_neighborhoods(case: str, radius: int, levels: int) -> None:
+    """Rows, gaps and mask boundaries can all interrupt a run of adjacent centers."""
+    image, mask, base = CASES[case]
+    names = ("firstorder_Entropy", "firstorder_Uniformity")
+    settings = replace(base, features=names, bin_count=levels, kernel_radius=radius, scratch_mib=1)
+    result = extract(image, mask, settings=settings, mode="voxel")
+    data = prepare(image, mask, settings, voxel=True)
+    assert data.bins is not None
+    expected: list[tuple[float, float]] = []
+    for center in np.argwhere(mask):
+        window = tuple(
+            slice(int(v), int(v) + 1) if axis == settings.force2d_axis
+            else slice(max(0, int(v) - radius), int(v) + radius + 1)
+            for axis, v in enumerate(center)
+        )
+        counts = np.bincount(data.bins[window][data.sampling_mask[window]])
+        p = counts[counts > 0] / counts.sum()
+        expected.append((float(-p @ np.log2(p)), float(p @ p)))
+    for k, name in enumerate(names):
+        actual = np.asarray(result.features[f"original_{name}"])[mask > 0]
+        np.testing.assert_allclose(actual, np.asarray(expected)[:, k], rtol=2e-6, atol=2e-6)
+
+
 @pytest.mark.parametrize("symmetric", [False, True])
-@pytest.mark.parametrize("radius", [1, 2])
+@pytest.mark.parametrize(("case", "radius"), [
+    ("levels-holes", 1), ("levels-holes", 2), ("levels-holes", 3), ("distances", 4),
+    ("plane-radius2", 6),
+])
 def test_selected_glcm_pair_means_match_local_count_definitions(
-    symmetric: bool, radius: int,
+    symmetric: bool, case: str, radius: int,
 ) -> None:
     names = (
         "glcm_Autocorrelation", "glcm_Contrast", "glcm_DifferenceAverage",
         "glcm_Dissimilarity", "glcm_JointAverage", "glcm_SumAverage",
     )
-    image, mask, base = CASES["levels-holes"]
-    settings = replace(base, features=names, symmetrical_glcm=symmetric, kernel_radius=radius)
+    image, mask, base = CASES[case]
+    settings = replace(
+        base, features=names, symmetrical_glcm=symmetric, kernel_radius=radius, scratch_mib=1,
+    )
     centers = np.argwhere(mask > 0)[::17]
     expected = _oracle(image, mask, settings, centers, names=names)
     result = extract(image, mask, spacing=(1.0,) * image.ndim, settings=settings, mode="voxel")

@@ -20,7 +20,12 @@ from mlxradiomics.contracts.types import (
 from mlxradiomics.contracts.validity import accumulate_validity
 from mlxradiomics.features.aggregation import aggregated_texture_statistics, resolved_aggregations
 from mlxradiomics.features.cooccurrence import aggregate_glcm, pair_slices
-from mlxradiomics.features.first_order import first_order, first_order_histogram, first_order_inputs
+from mlxradiomics.features.first_order import (
+    first_order,
+    first_order_from_counts,
+    first_order_histogram,
+    first_order_inputs,
+)
 from mlxradiomics.features.first_order_source import FirstOrderAdmission, prepare_first_order_source
 from mlxradiomics.features.intensity_histogram import histogram_statistics
 from mlxradiomics.features.ivh import IVHLattice, ivh_statistics
@@ -37,8 +42,13 @@ from mlxradiomics.numerics.runtime import (
     mx,
 )
 from mlxradiomics.voxel.gather import NeighborhoodIndex, NeighborhoodPlan
+from mlxradiomics.voxel.glcm import (
+    PAIR_TABLE_WINDOW,
+    local_glcm,
+    pair_means_eligible,
+    pair_means_only,
+)
 from mlxradiomics.voxel.glcm import eligible as fused_glcm_eligible
-from mlxradiomics.voxel.glcm import local_glcm, pair_means_eligible, pair_means_only
 from mlxradiomics.voxel.texture import eligible as fused_texture_eligible
 from mlxradiomics.voxel.texture import local_texture
 
@@ -77,6 +87,7 @@ class _VoxelPlan:
     first_names: tuple[str, ...]
     glcm_names: tuple[str, ...]
     has_source_first: bool
+    rolling_histogram: bool
     has_intensity_histogram: bool
     explicit_texture: bool
     explicit_settings: Settings | None
@@ -411,6 +422,8 @@ def _plan_voxels(data: Prepared, settings: Settings) -> _VoxelPlan:
             histogram_bytes = data.gray_levels**2 * 128
     elif fused_glcm and only_pair_means:
         histogram_bytes = 4 * len(glcm_names)
+        if kernel_size > PAIR_TABLE_WINDOW:
+            histogram_bytes += len(pair_offsets) * (4 * len(glcm_names) + 4)
     elif has_glcm:
         histogram_bytes = max(data.gray_levels * 16, len(pair_offsets) * 4 * 32)
     else:
@@ -443,7 +456,27 @@ def _plan_voxels(data: Prepared, settings: Settings) -> _VoxelPlan:
         histogram_bytes = max(histogram_bytes, 17 * 4 * (len(texture_offsets.runs) + 2))
     if native_fallback or any(not n.startswith("glcm_") for n in explicit_names):
         histogram_bytes = max(histogram_bytes, data.gray_levels * kernel_size * 64)
-    per_center = kernel_size * (64 + 16 * len(shape)) + histogram_bytes + 4096
+    # For three-column windows the two boundary reads save little work and
+    # the resident histogram batch increased peak process memory.
+    rolling_histogram = (
+        bool(first_names) and not has_source_first and data.gray_levels <= 64
+        and local_shape[-1] >= 5 and kernel_size <= 4096
+    )
+    # Both rolling kernels read the resident lattice. Charge offsets once when
+    # no other family needs a gathered window for each center.
+    histogram_only = rolling_histogram and len(first_names) == len(settings.features)
+    pairs_only = (
+        fused_glcm and only_pair_means and kernel_size > PAIR_TABLE_WINDOW
+        and len(glcm_names) == len(settings.features)
+    )
+    neighborhood_bytes = kernel_size * (64 + 16 * len(shape))
+    if histogram_only:
+        # Keep small batches on their existing schedule. The rolling kernel's
+        # remaining scratch grows with entropy intermediates per bin, not radius.
+        neighborhood_bytes = min(neighborhood_bytes, 384 * data.gray_levels)
+    elif pairs_only:
+        neighborhood_bytes = 0
+    per_center = neighborhood_bytes + histogram_bytes + 4096
     budget = settings.scratch_mib * 1024**2
     if per_center > budget:
         raise ValueError("scratch_mib cannot hold one local histogram; reduce bins/kernel radius")
@@ -452,6 +485,8 @@ def _plan_voxels(data: Prepared, settings: Settings) -> _VoxelPlan:
     # direction's indexes at a time, already covered by the per-center working set.
     cache_indexes = index_bytes <= budget - per_center
     retained_bytes = index_bytes if cache_indexes else 0
+    if histogram_only or pairs_only:
+        retained_bytes += (kernel_size + len(pair_offsets)) * len(shape) * 4
     centers = _roi_centers(data.roi)
     memory = _voxel_schedule(
         rows=len(centers),
@@ -466,6 +501,7 @@ def _plan_voxels(data: Prepared, settings: Settings) -> _VoxelPlan:
         first_names=first_names,
         glcm_names=glcm_names,
         has_source_first=has_source_first,
+        rolling_histogram=rolling_histogram,
         has_intensity_histogram=has_intensity_histogram,
         explicit_texture=explicit,
         explicit_settings=explicit_settings,
@@ -623,8 +659,10 @@ def extract_voxels(
             )
         chunk = centers[start : start + batch_size]
         chunk_device = mx.array(resident_centers[start : start + batch_size], dtype=mx.int32)
+        # A zero bin already marks an excluded voxel. Reuse the shared gather
+        # when any other requested feature needs its indexes.
         needs_gather = (
-            (bool(schedule.first_names) and not first_batch_size)
+            (bool(schedule.first_names) and not first_batch_size and not schedule.rolling_histogram)
             or schedule.has_intensity_histogram
             or ivh is not None
             or schedule.explicit_settings is not None
@@ -659,18 +697,24 @@ def extract_voxels(
                 }
             )
         if bool(schedule.first_names) and not first_batch_size:
-            assert index is not None and valid is not None
             if source_resident is None:
-                assert bins is not None
-                first = first_order_histogram(
-                    bins,
-                    valid,
-                    data.gray_levels,
-                    dtype=dtype,
-                    selected=schedule.first_names,
-                )
+                if index is None:
+                    assert resident.bins is not None
+                    counts, totals = neighborhood.histogram(
+                        chunk_device, offsets, resident.bins, settings.kernel_radius,
+                        data.gray_levels,
+                    )
+                    first = first_order_from_counts(
+                        counts, totals, dtype=dtype, selected=schedule.first_names,
+                    )
+                else:
+                    assert bins is not None and valid is not None
+                    first = first_order_histogram(
+                        bins, valid, data.gray_levels, dtype=dtype, selected=schedule.first_names,
+                    )
                 batch.update({f"firstorder_{name}": value for name, value in first.items()})
             else:
+                assert index is not None and valid is not None
                 assert resident.image is not None and source_admission is not None
                 batch.update(
                     _voxel_first(

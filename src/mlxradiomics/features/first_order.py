@@ -122,10 +122,17 @@ def first_order_histogram(
         mx.reshape(valid.astype(mx.uint32), (-1,))
     )
     level_counts = mx.reshape(level_counts, (bins.shape[0], ng))
+    return first_order_from_counts(level_counts, count, dtype=dtype, selected=requested)
+
+
+def first_order_from_counts(
+    level_counts: mx.array, count: mx.array, *, dtype: mx.Dtype, selected: Collection[str],
+) -> dict[str, mx.array]:
+    """Reduce exact batched bin counts with the same arithmetic for ROI and voxel features."""
     output: dict[str, mx.array] = {}
-    if "Entropy" in requested:
+    if "Entropy" in selected:
         output["Entropy"] = count_entropy(level_counts, count, dtype)
-    if "Uniformity" in requested:
+    if "Uniformity" in selected:
         p = level_counts.astype(dtype) / count[:, None]
         output["Uniformity"] = _sum_rows(mx.square(p))
     return output
