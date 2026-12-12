@@ -84,6 +84,37 @@ def test_each_lesion_is_extracted_as_its_own_roi() -> None:
     assert [lesion.voxels for lesion in largest] == [17479]
 
 
+@pytest.mark.parametrize("normalize", [False, True])
+def test_component_windows_preserve_local_context_and_metadata(normalize: bool) -> None:
+    image, tumor, numbered = _tumor_lesions()
+    settings = Settings(
+        features=("firstorder_Mean", "localintensity_LocalIntensityPeak"), normalize=normalize,
+    )
+    lesions = extract_lesions(image, tumor, spacing=_SPACING, settings=settings)
+    for lesion in lesions:
+        expected = extract(image, numbered == lesion.index, spacing=_SPACING, settings=settings)
+        assert lesion.result == expected
+
+
+def test_component_bounds_keep_whole_source_integer_admission() -> None:
+    image, tumor, _ = _tumor_lesions()
+    source = np.pad(image.astype(np.int64), 3)
+    source[0, 0, 0] = 2**53 + 1
+    with pytest.raises(ValueError, match="float64 cannot represent"):
+        extract_lesions(source, np.pad(tumor, 3), spacing=_SPACING, settings=_SETTINGS)
+
+
+def test_single_lesion_bounds_use_the_original_grid() -> None:
+    image, _, numbered = _tumor_lesions()
+    tumor = numbered == 2
+    lesion, = extract_lesions(image, tumor, spacing=_SPACING, settings=_SETTINGS)
+    occupied = np.argwhere(tumor)
+    assert lesion.voxels == len(occupied)
+    assert lesion.lower == tuple(occupied.min(axis=0))
+    assert lesion.upper == tuple(occupied.max(axis=0) + 1)
+    assert not label_lesions(tumor, min_voxels=lesion.voxels + 1).any()
+
+
 def test_file_lesions_match_file_extraction_of_each_lesion(tmp_path: Path) -> None:
     image, tumor, numbered = _tumor_lesions()
     paths = {name: tmp_path / f"{name}.nii.gz" for name in ("image", "tumor", "numbered")}

@@ -17,6 +17,7 @@ from mlxradiomics.features.geometry.arithmetic import (
     scale_pow2,
     spacing_parts,
 )
+from mlxradiomics.imaging.preprocessing import occupied_window
 from mlxradiomics.numerics.protocols import MetalKernel
 from mlxradiomics.numerics.runtime import array_from_bool, evaluate, mx
 
@@ -59,6 +60,7 @@ class MeshGeometry:
     corresponding mantissas; they remain finite even when the physical value is outside
     float32, so dimensionless densities and sphericity can still be evaluated. Vertices
     stay in grid coordinates; the diameter kernel applies spacing per component.
+    ``grid_extent`` gives the unpadded bounding-box widths in voxels.
     """
 
     boundary: mx.array
@@ -68,6 +70,7 @@ class MeshGeometry:
     enclosed_norm: mx.array
     enclosed_exponent: int
     grid_enclosed: mx.array
+    grid_extent: tuple[float, ...]
     vertices: mx.array
 
 
@@ -186,7 +189,10 @@ def _mesh_chunk(
     tables = _tables(ndim)
     corners, vertex = tables.corners, tables.vertices
     strides = mx.array([prod(padded.shape[i + 1 :]) for i in range(ndim)], dtype=mx.int32)
-    indexes = mx.sum((coords[:, None, :] + corners[None, :, :]) * strides, axis=2)
+    # Linearize origins and corners separately to avoid a cells × corners × axes tensor.
+    origins = mx.sum(coords * strides, axis=1)
+    offsets = mx.sum(corners * strides, axis=1)
+    indexes = origins[:, None] + offsets[None, :]
     occupancy = mx.take(mx.reshape(padded, (-1,)), indexes)
     code = mx.sum(occupancy.astype(mx.int32) * mx.array([1 << i for i in range(2**ndim)]), 1)
     # Gather boundary cells in large chunks. Scatter their measures back to keep
@@ -254,9 +260,16 @@ def mesh_geometry(
             padded cropped ROI extent exceeds ``2**22`` voxels on an axis.
     """
     parts = spacing_parts(spacing)
-    roi_coords = np.argwhere(mask) if coordinates is None else coordinates
-    offset = tuple(int(roi_coords[:, i].min()) for i in range(mask.ndim))
-    bounds = tuple(slice(start, int(roi_coords[:, i].max()) + 1) for i, start in enumerate(offset))
+    if coordinates is None:
+        # Mesh-only measurements need the bounding box, not every occupied coordinate.
+        bounds = occupied_window(mask, [0] * mask.ndim)
+        if bounds is None:
+            raise ValueError("shape mask is empty")
+    else:
+        bounds = tuple(
+            slice(int(coordinates[:, i].min()), int(coordinates[:, i].max()) + 1)
+            for i in range(mask.ndim)
+        )
     # Mesh vertices are float32 half-grid coordinates in the cropped frame. Above 2**23
     # half-integers are no longer representable and distant components would get
     # distorted local edges, so the cropped extent between selected voxels is bounded.
@@ -311,6 +324,7 @@ def mesh_geometry(
         enclosed_norm=enclosed_norm,
         enclosed_exponent=parts.enclosed_exponent,
         grid_enclosed=grid_enclosed,
+        grid_extent=tuple(float(axis.stop - axis.start) for axis in bounds),
         vertices=points,
     )
 
@@ -320,13 +334,15 @@ class MeshGeometryContext:
     """Lazily share one mask's coordinates and mesh within an extraction call.
 
     The bound mask, spacing and budget must remain unchanged while the context is in
-    use. Nothing is retained across public calls. A scalar-only consumer can omit
+    use. Axes and moment invariants share relative int32 coordinates on the device.
+    Nothing is retained across public calls. A scalar-only consumer can omit
     boundary-vertex compaction; a later vertex consumer upgrades the cached geometry.
     """
 
     mask: NDArray[np.bool_]
     spacing: tuple[float, ...]
     scratch_mib: int
+    relative: mx.array | None = field(default=None, init=False, repr=False)
     _coordinates: NDArray[np.int64] | None = field(default=None, init=False, repr=False)
     _geometry: MeshGeometry | None = field(default=None, init=False, repr=False)
     _has_vertices: bool = field(default=False, init=False, repr=False)
@@ -349,7 +365,7 @@ class MeshGeometryContext:
                 self.spacing,
                 self.scratch_mib,
                 include_vertices=include_vertices,
-                coordinates=self.coordinates(),
+                coordinates=self._coordinates,
             )
             self._has_vertices = include_vertices
         return self._geometry

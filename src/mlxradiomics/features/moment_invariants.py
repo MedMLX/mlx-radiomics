@@ -41,6 +41,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from mlxradiomics.features.geometry.arithmetic import DS_HEADER
+from mlxradiomics.features.geometry.moments import relative_coordinates
 from mlxradiomics.numerics.precision import prepare_source_pair
 from mlxradiomics.numerics.protocols import MetalKernel
 from mlxradiomics.numerics.runtime import evaluate, mx
@@ -193,7 +194,7 @@ def _invariant_kernel() -> MetalKernel:
 
 
 def _invariants(
-    mask: NDArray[np.bool_],
+    relative: mx.array,
     spacing: tuple[float, ...],
     weights: NDArray[np.float64] | None,
 ) -> mx.array:
@@ -206,11 +207,7 @@ def _invariants(
         RuntimeError: If the weights are not finite or a defined invariant leaves the
             float32 range.
     """
-    coordinates = np.argwhere(mask)
-    count = coordinates.shape[0]
-    # Offsets from the bounding-box corner are exact small integers, and an axis the
-    # ROI does not extend along contributes exact zeros to every moment.
-    relative = (coordinates - coordinates.min(axis=0)).astype(np.int32)
+    count = relative.shape[0]
     # eta_pqr is a weighted mean of coordinate products after dividing each coordinate
     # by cbrt(count * voxel_volume). The geometric-mean spacing keeps the cube root in
     # range for spacings whose product is not representable.
@@ -221,8 +218,8 @@ def _invariants(
     scale_hi = scale.astype(np.float32)
     scale_lo = (scale - scale_hi.astype(np.float64)).astype(np.float32)
     if weights is None:
-        weight_hi = np.ones(count, dtype=np.float32)
-        weight_lo = np.zeros(count, dtype=np.float32)
+        weight_hi = mx.ones(count, dtype=mx.float32)
+        weight_lo = mx.zeros(count, dtype=mx.float32)
     else:
         largest = float(weights.max())
         if not isfinite(largest):
@@ -231,11 +228,12 @@ def _invariants(
             return mx.full((len(INVARIANTS),), float("nan"), dtype=mx.float32)
         # The weights are nonnegative, so their sums do not cancel and the two float32
         # words leave a representation error far below float32 resolution of any moment.
-        weight_hi, weight_lo, _ = prepare_source_pair(np.ldexp(weights, -frexp(largest)[1]))
+        np.ldexp(weights, -frexp(largest)[1], out=weights)
+        high, low, _ = prepare_source_pair(weights)
+        weight_hi, weight_lo = mx.array(high), mx.array(low)
     values, total = _invariant_kernel()(
         inputs=[
-            mx.array(relative), mx.array(scale_hi), mx.array(scale_lo),
-            mx.array(weight_hi), mx.array(weight_lo),
+            relative, mx.array(scale_hi), mx.array(scale_lo), weight_hi, weight_lo,
         ],
         grid=(_THREADS, 1, 1),
         threadgroup=(_THREADS, 1, 1),
@@ -256,6 +254,8 @@ def moment_invariant_statistics(
     morphology_mask: NDArray[np.bool_],
     spacing: tuple[float, ...],
     features: Collection[str],
+    *,
+    _shape_coordinates: mx.array | None = None,
 ) -> dict[str, mx.array]:
     """Compute selected moment invariants of the ROI shape and intensity.
 
@@ -264,6 +264,7 @@ def moment_invariant_statistics(
         intensity_mask: Voxels whose intensities form the intensity density.
         morphology_mask: Segmented shape that forms the unit density.
         spacing: Voxel spacing per array axis in the requested length unit.
+        _shape_coordinates: Relative coordinates already packed for the shape axes.
         features: Bare names from :data:`MOMENT_INVARIANTS`.
 
     Returns:
@@ -293,18 +294,27 @@ def moment_invariant_statistics(
     if any(not isfinite(float(value)) or value <= 0 for value in spacing):
         raise ValueError("spacing values must be finite and positive")
     values: dict[str, mx.array] = {}
+    coordinates = _shape_coordinates
     if any(name.startswith("Shape") for name in requested):
         if not np.any(morphology_mask):
             raise ValueError("morphology mask is empty")
-        shape = _invariants(morphology_mask, spacing, None)
+        if coordinates is None:
+            coordinates = relative_coordinates(morphology_mask)
+        shape = _invariants(coordinates, spacing, None)
         values.update({f"Shape{name}": shape[k] for k, name in enumerate(INVARIANTS)})
+    if intensity_mask is not morphology_mask:
+        coordinates = None
     if any(name.startswith("Intensity") for name in requested):
         if not np.any(intensity_mask):
             raise ValueError("intensity mask is empty")
-        samples = image_array[intensity_mask].astype(np.float64)
+        samples = np.asarray(image_array[intensity_mask], dtype=np.float64)
         if not np.all(np.isfinite(samples)):
             raise ValueError("moment invariants require finite source intensities")
-        intensity = _invariants(intensity_mask, spacing, samples - samples.min())
+        if coordinates is None:
+            coordinates = relative_coordinates(intensity_mask)
+        # Boolean indexing owns these samples. Shift and scale them in place.
+        samples -= samples.min()
+        intensity = _invariants(coordinates, spacing, samples)
         values.update({f"Intensity{name}": intensity[k] for k, name in enumerate(INVARIANTS)})
     return {
         f"momentinvariant_{name}": values[name][None]

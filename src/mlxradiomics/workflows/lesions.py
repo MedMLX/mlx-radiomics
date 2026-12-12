@@ -7,14 +7,34 @@ from pathlib import Path
 
 from mlxradiomics.config.settings import Settings
 from mlxradiomics.config.spatial import ImageSettings
-from mlxradiomics.config.transforms import TransformSettings
+from mlxradiomics.config.transforms import ImageType, TransformSettings
 from mlxradiomics.contracts.metadata import file_metadata
 from mlxradiomics.contracts.results import Lesion, Result
 from mlxradiomics.contracts.types import HostArray
 from mlxradiomics.imaging.lesions import LesionMap, find_lesions, validate_selection
 from mlxradiomics.imaging.preprocessing import validate_pair
 from mlxradiomics.imaging.spatial import load_image_pair
-from mlxradiomics.workflows.extraction import extract
+from mlxradiomics.workflows.extraction import extract, extract_original_roi
+
+
+def _extract_component(
+    image: HostArray,
+    found: LesionMap,
+    settings: Settings,
+    transforms: TransformSettings | None,
+    spacing: tuple[float, ...],
+) -> Result[float]:
+    """Reuse the component bounds only for the original image; filters need the full grid."""
+    transforms = transforms or TransformSettings()
+    if transforms.image_types != (ImageType.ORIGINAL,):
+        return extract(
+            image, found.labels, settings=settings, transforms=transforms, spacing=spacing,
+        )
+    position = settings.label - 1
+    return extract_original_roi(
+        image, found.labels, settings, transforms, spacing,
+        (found.lower[position], found.upper[position]),
+    )
 
 
 def _lesion(found: LesionMap, index: int, result: Result[float]) -> Lesion:
@@ -75,9 +95,8 @@ def extract_lesions(
         spacing = (1.0,) * mask.ndim
     lesions: list[Lesion] = []
     for index in range(1, len(found.voxels) + 1):
-        result = extract(
-            image, found.labels, settings=replace(options, label=index),
-            transforms=transforms, spacing=spacing,
+        result = _extract_component(
+            image, found, replace(options, label=index), transforms, spacing,
         )
         # The lesion was selected by its index in the lesion map; the record keeps the
         # caller's mask label.
@@ -133,9 +152,9 @@ def extract_lesions_files(
     extraction = replace(options, normalize=False, remove_outliers=None)
     lesions: list[Lesion] = []
     for index in range(1, len(found.voxels) + 1):
-        result = extract(
-            pair.image.array, found.labels, settings=replace(extraction, label=index),
-            transforms=transforms, spacing=pair.image.spacing,
+        result = _extract_component(
+            pair.image.array, found, replace(extraction, label=index),
+            transforms, pair.image.spacing,
         )
         metadata = file_metadata(
             result.metadata, pair.image, settings=options,

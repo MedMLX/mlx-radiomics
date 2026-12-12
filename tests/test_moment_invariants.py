@@ -94,6 +94,21 @@ def test_invariants_follow_the_definition_on_each_mask(
     )
 
 
+@pytest.mark.parametrize("resegment_range", [None, (40.0, 120.0)])
+def test_axes_preserve_invariants_on_shared_or_resegmented_masks(
+    resegment_range: tuple[float, float] | None,
+) -> None:
+    image, _, tumor = hcc_crop(_TUMOR)
+    spacing = (0.78, 0.78, 2.5)
+    expected = _extract(image, tumor, spacing, resegment_range)
+    settings = Settings(
+        features=("shape_MajorAxisLength", *FEATURES), resegment_range=resegment_range,
+    )
+    combined = extract(image, tumor, spacing=spacing, settings=settings)
+    actual = [combined.features[f"original_{name}"] for name in FEATURES]
+    np.testing.assert_array_equal(actual, expected)
+
+
 def test_invariants_survive_rotation_scaling_and_intensity_gain() -> None:
     image, _, tumor = hcc_crop(_TUMOR)
     spacing = (0.78, 0.78, 2.5)

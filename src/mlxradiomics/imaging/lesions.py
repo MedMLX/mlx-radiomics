@@ -12,6 +12,7 @@ from numpy.typing import NDArray
 from scipy import ndimage
 
 from mlxradiomics.contracts.types import HostArray
+from mlxradiomics.imaging.preprocessing import occupied_window
 
 
 @dataclass(frozen=True)
@@ -36,6 +37,17 @@ def validate_selection(min_voxels: int, max_lesions: int | None) -> None:
         raise ValueError("max_lesions must be a positive integer or None")
 
 
+def _embed(
+    labels: NDArray[np.int32], window: tuple[slice, ...], shape: tuple[int, ...],
+) -> NDArray[np.int32]:
+    """Restore cropped labels to the original grid without copying a full-size map."""
+    if labels.shape == shape:
+        return labels
+    full = np.zeros(shape, dtype=np.int32)
+    full[window] = labels
+    return full
+
+
 def find_lesions(
     mask: HostArray, *, label: int = 1, min_voxels: int = 1, max_lesions: int | None = None,
 ) -> LesionMap:
@@ -58,11 +70,23 @@ def find_lesions(
     if type(label) is not int or label <= 0:
         raise ValueError("label must be a positive integer")
     selected = np.asarray(mask == label, dtype=np.bool_)
-    if not selected.any():
+    # Empty margins cannot connect components. Cropping preserves the C-order
+    # tie break while keeping the temporary int32 component map local to the ROI.
+    window = occupied_window(selected, [0] * mask.ndim)
+    if window is None:
         raise ValueError("selected label is absent from mask")
     components, count = ndimage.label(
-        selected, structure=np.ones((3,) * mask.ndim, dtype=np.bool_),
+        selected[window], structure=np.ones((3,) * mask.ndim, dtype=np.bool_),
     )
+    del selected
+    origin = tuple(axis.start for axis in window)
+    if count == 1:
+        # The occupied window already bounds this lesion; there is nothing to sort.
+        size = int(np.count_nonzero(components))
+        if size < min_voxels:
+            return LesionMap(np.zeros(mask.shape, dtype=np.int32), (), (), ())
+        upper_bound = tuple(axis.stop for axis in window)
+        return LesionMap(_embed(components, window, mask.shape), (size,), (origin,), (upper_bound,))
     flat = components.ravel()
     occupied = np.flatnonzero(flat)
     # ``occupied`` ascends, so a component's first entry is its first voxel in C order.
@@ -71,14 +95,15 @@ def find_lesions(
     order = order[sizes[order] >= min_voxels][:max_lesions]
     renumber = np.zeros(count + 1, dtype=np.int32)
     renumber[order + 1] = np.arange(1, order.size + 1, dtype=np.int32)
-    labels = renumber[components]
+    cropped = renumber[components]
     lower: list[tuple[int, ...]] = []
     upper: list[tuple[int, ...]] = []
-    for box in ndimage.find_objects(labels):
+    for box in ndimage.find_objects(cropped):
         # Kept lesions are numbered 1..n without gaps, so every number has a box.
         assert box is not None
-        lower.append(tuple(axis.start for axis in box))
-        upper.append(tuple(axis.stop for axis in box))
+        lower.append(tuple(o + axis.start for o, axis in zip(origin, box, strict=True)))
+        upper.append(tuple(o + axis.stop for o, axis in zip(origin, box, strict=True)))
+    labels = _embed(cropped, window, mask.shape)
     return LesionMap(
         labels, tuple(int(size) for size in sizes[order]), tuple(lower), tuple(upper),
     )

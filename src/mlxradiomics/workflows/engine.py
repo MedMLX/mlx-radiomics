@@ -125,12 +125,16 @@ def extract(
     )
 
 
+type RoiBounds = tuple[tuple[int, ...], tuple[int, ...]]
+
+
 def input_window(
     image: NDArray[np.generic],
     mask: HostArray,
     shape_mask: HostArray | None,
     settings: Settings,
     spacing: tuple[float, ...] | None,
+    bounds: RoiBounds | None = None,
 ) -> tuple[slice, ...] | None:
     """ROI-mode crop of the inputs that leaves every selected feature unchanged.
 
@@ -148,6 +152,20 @@ def input_window(
         or labels.dtype.kind not in "biu"
     ):
         return None
+    reach = [max(*settings.distances, settings.neighborhood_radius)] * image.ndim
+    if any(name.startswith("localintensity_") for name in settings.features):
+        steps = spacing or (1.0,) * image.ndim
+        if len(steps) != image.ndim or any(not np.isfinite(v) or v <= 0 for v in steps):
+            return None
+        radius = (3000 / (4 * np.pi)) ** (1 / 3)
+        reach = [max(value, floor(radius / step)) for value, step in zip(reach, steps, strict=True)]
+    if bounds is not None and shape_mask is None:
+        # Connected-component labeling already located every selected voxel.
+        lower, upper = bounds
+        return tuple(
+            slice(max(0, lo - pad), min(size, hi + pad))
+            for lo, hi, pad, size in zip(lower, upper, reach, image.shape, strict=True)
+        )
     first_plane = 0
     if shape_mask is None and labels.size >= 1024**2 and settings.label > 0:
         # A plane whose maximum is below the label cannot contain the ROI.
@@ -164,13 +182,6 @@ def input_window(
         if shape.shape != image.shape:
             return None
         occupied = occupied | shape
-    reach = [max(*settings.distances, settings.neighborhood_radius)] * image.ndim
-    if any(name.startswith("localintensity_") for name in settings.features):
-        steps = spacing or (1.0,) * image.ndim
-        if len(steps) != image.ndim or any(not np.isfinite(v) or v <= 0 for v in steps):
-            return None
-        radius = (3000 / (4 * np.pi)) ** (1 / 3)
-        reach = [max(value, floor(radius / step)) for value, step in zip(reach, steps, strict=True)]
     if labels.shape[0] == image.shape[0]:
         return occupied_window(occupied, reach)
     window = occupied_window(occupied, [0, *reach[1:]])
@@ -194,6 +205,7 @@ def extract_with_shape_mask(
     shape_mask: HostArray | None = None,
     _prepared_input: tuple[PreparedInput, NDArray[np.float64]] | None = None,
     _prepared_masks: PreparedInput | None = None,
+    _bounds: RoiBounds | None = None,
 ) -> Result:
     """Extract with an optional explicit morphology mask for derived images.
 
@@ -246,7 +258,7 @@ def extract_with_shape_mask(
             settings.validate(source_image.ndim)
             if shape_mask is not None:
                 shape_mask = np.asarray(shape_mask, dtype=np.bool_)
-            window = input_window(source_image, source_mask, shape_mask, settings, spacing)
+            window = input_window(source_image, source_mask, shape_mask, settings, spacing, _bounds)
             if window is not None:
                 # The complete source reached exact_float64 before windowing, and
                 # values outside the ROI still decided admission. Keep that whole-source

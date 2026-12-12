@@ -26,7 +26,11 @@ from mlxradiomics.features.geometry.ellipsoids import (
 )
 from mlxradiomics.features.geometry.hull import hull_measures, scipy_hull
 from mlxradiomics.features.geometry.mesh import MeshGeometry, MeshGeometryContext
-from mlxradiomics.features.geometry.moments import coordinate_rank, shape_eigenvalues
+from mlxradiomics.features.geometry.moments import (
+    coordinate_rank,
+    relative_coordinates,
+    shape_eigenvalues,
+)
 from mlxradiomics.numerics.runtime import array_from_bool, evaluate, mx
 
 _SHAPE_MESH = frozenset({"MeshVolume", "SurfaceArea", "SurfaceVolumeRatio", "Sphericity"})
@@ -291,10 +295,7 @@ def shape_statistics(
                 "VolumeDensityAxisAlignedBoundingBox",
                 "AreaDensityAxisAlignedBoundingBox",
             }:
-                extents = tuple(
-                    float(value)
-                    for value in np.ptp(context.coordinates(), axis=0).astype(np.float64) + 1
-                )
+                extents = geometry.grid_extent
                 mesh_values["VolumeDensityAxisAlignedBoundingBox"] = (
                     geometry.grid_enclosed / (6 * prod(extents))
                 )
@@ -390,12 +391,11 @@ def _axis_and_diameter_values(
 ) -> None:
     """Add the covariance-axis, AEE and diameter features of shape_statistics."""
     if needs_axes:
-        voxel_coordinates = context.coordinates()
-        # Translate before conversion: covariance is translation invariant, and a large
-        # source origin would discard small voxel differences.
-        voxel_coordinates = voxel_coordinates - voxel_coordinates.min(axis=0)
-        integer_coordinates = mx.array(voxel_coordinates, dtype=mx.int64)
-        rank = coordinate_rank(integer_coordinates)
+        # One translated int32 upload feeds both covariance and exact int64 rank.
+        if context.relative is None:
+            context.relative = relative_coordinates(context.mask)
+        voxel_coordinates = context.relative
+        rank = coordinate_rank(voxel_coordinates)
         required_axes: set[int] = set()
         if requested & ({"MajorAxisLength", "Elongation", "Flatness"} | _AEE_FEATURES):
             required_axes.add(ndim - 1)

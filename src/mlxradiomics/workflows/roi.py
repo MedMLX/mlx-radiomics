@@ -50,6 +50,12 @@ def _roi_shapes(
 ) -> dict[str, mx.array]:
     """Evaluate shape and moment-invariant selections without intensity-grid residents."""
     values: dict[str, mx.array] = {}
+    mesh_context = None
+    invariant_names = tuple(
+        name.removeprefix("momentinvariant_")
+        for name in settings.features
+        if name.startswith("momentinvariant_")
+    )
     if any(name.startswith("shape") for name in settings.features):
         from mlxradiomics.features.geometry.mesh import MeshGeometryContext
         from mlxradiomics.features.shape import shape_statistics
@@ -68,7 +74,7 @@ def _roi_shapes(
             intensity_shape = tuple(name for name in shape_names if name in INTENSITY_MORPHOLOGY)
             mesh_context = (
                 MeshGeometryContext(data.shape_roi, spacing, settings.scratch_mib)
-                if geometric and "IntegratedIntensity" in intensity_shape
+                if geometric and ("IntegratedIntensity" in intensity_shape or invariant_names)
                 else None
             )
             if geometric:
@@ -121,11 +127,6 @@ def _roi_shapes(
                     ellipsoid_area=settings.ellipsoid_area,
                 )
             )
-    invariant_names = tuple(
-        name.removeprefix("momentinvariant_")
-        for name in settings.features
-        if name.startswith("momentinvariant_")
-    )
     if invariant_names:
         from mlxradiomics.features.moment_invariants import moment_invariant_statistics
 
@@ -134,6 +135,7 @@ def _roi_shapes(
         values.update(
             moment_invariant_statistics(
                 data.image, data.roi, data.shape_roi, spacing, invariant_names,
+                _shape_coordinates=mesh_context.relative if mesh_context is not None else None,
             )
         )
     return values

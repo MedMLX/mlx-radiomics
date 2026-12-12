@@ -196,6 +196,17 @@ def spectrum_kernel(ndim: int) -> MetalKernel:
     )
 
 
+def relative_coordinates(mask: NDArray[np.bool_]) -> mx.array:
+    """Translate occupied voxels to the bounding-box origin in mask traversal order."""
+    axes = np.nonzero(mask)
+    # Pack directly into the kernel's row-major int32 input. Each offset is
+    # bounded by the admitted grid, and a constant axis contributes exact zeros.
+    relative = np.empty((len(axes[0]), mask.ndim), dtype=np.int32)
+    for column, axis in enumerate(axes):
+        np.subtract(axis, axis.min(), out=relative[:, column])
+    return mx.array(relative)
+
+
 def coordinate_rank(coordinates: mx.array) -> mx.array:
     """Return the exact affine rank of integer voxel centers on Metal.
 
@@ -219,7 +230,7 @@ def coordinate_rank(coordinates: mx.array) -> mx.array:
 
 
 def shape_eigenvalues(
-    voxel_coordinates: NDArray[np.int64],
+    coordinates: mx.array,
     spacing: tuple[float, ...],
     rank: mx.array,
     required_axes: frozenset[int],
@@ -238,12 +249,11 @@ def shape_eigenvalues(
         RuntimeError: If the kernel returns a non-finite spectrum, has a negative value
             outside the roundoff bound, or cannot resolve a requested positive axis.
     """
-    ndim = voxel_coordinates.shape[1]
+    ndim = coordinates.shape[1]
     # Normalize before products so representable lengths do not require their squared
     # units to fit float32. Restore units after taking the square root.
     physical_scale = max(spacing)
     normalized_spacing = tuple(value / physical_scale for value in spacing)
-    coordinates = mx.array(voxel_coordinates, dtype=mx.int32)
     high, low = _covariance_kernel(ndim)(
         inputs=[coordinates, mx.array(normalized_spacing, dtype=mx.float32)],
         grid=(256, 1, 1),
@@ -264,7 +274,7 @@ def shape_eigenvalues(
     # share of the rows with a residual, so allow the per-thread term count in the
     # roundoff bound. This only identifies spectra cancellation has already consumed;
     # valid diagonal anisotropy well above single precision is not rejected.
-    terms = max(1, (voxel_coordinates.shape[0] + 255) // 256)
+    terms = max(1, (coordinates.shape[0] + 255) // 256)
     tolerance = 8 * ndim * 3.552713678800501e-15 * terms * mx.max(mx.abs(high))
     rank_value = int(cast(int, rank.item()))
     null_count = ndim - rank_value

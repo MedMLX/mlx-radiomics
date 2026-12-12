@@ -43,8 +43,31 @@ from mlxradiomics.workflows.derived import (
     feature_arrays,
     prepare_derived_inputs,
 )
-from mlxradiomics.workflows.engine import PREPROCESSING_DESCRIPTION, extract_with_shape_mask
-from mlxradiomics.workflows.engine import extract as extract_original
+from mlxradiomics.workflows.engine import (
+    PREPROCESSING_DESCRIPTION,
+    RoiBounds,
+    extract_with_shape_mask,
+)
+
+
+@releases_cache
+def extract_original_roi(
+    image: HostArray,
+    mask: HostArray,
+    settings: Settings,
+    transforms: TransformSettings,
+    spacing: tuple[float, ...] | None,
+    bounds: RoiBounds | None = None,
+) -> Result[float]:
+    """Extract an original ROI with optional bounds from connected-component labeling."""
+    result = extract_with_shape_mask(
+        image, mask, settings=settings, spacing=spacing, _bounds=bounds,
+    )
+    metadata = result.metadata
+    intensity = any(not name.startswith(MORPHOLOGY_PREFIXES) for name in settings.features)
+    metadata["gray_levels_by_image"] = {"original": metadata["gray_levels"]} if intensity else {}
+    metadata["transforms"] = transform_payload(transforms)
+    return cast(Result[float], result)
 
 
 def _forward_prefixed(
@@ -223,23 +246,12 @@ def extract(
     histogram_method = "mlx"
     streaming = sink is not None or sink_factory is not None
     settings, transforms = settings or Settings(), transforms or TransformSettings()
+    if not voxel and transforms.image_types == (ImageType.ORIGINAL,):
+        return extract_original_roi(image, mask, settings, transforms, spacing)
     shape_names = tuple(n for n in settings.features if n.startswith(MORPHOLOGY_PREFIXES))
     intensity_names = tuple(
         n for n in settings.features if not n.startswith(MORPHOLOGY_PREFIXES)
     )
-    if not voxel and transforms.image_types == (ImageType.ORIGINAL,):
-        # The original-only ROI route needs no filtered-image preparation. The
-        # engine already validates, normalizes and resegments the complete source.
-        result = extract_original(
-            image, mask, settings=settings, spacing=spacing,
-            histogram_method=histogram_method,
-        )
-        metadata = result.metadata
-        metadata["gray_levels_by_image"] = (
-            {"original": metadata["gray_levels"]} if intensity_names else {}
-        )
-        metadata["transforms"] = transform_payload(transforms)
-        return Result(result.features, metadata)
     prepared_input = prepare_sampled_input(image, mask, settings, voxel=voxel)
     data = prepared_input[0]
     spacing = spacing or (1.0,) * data.image.ndim
