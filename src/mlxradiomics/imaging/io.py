@@ -1,6 +1,6 @@
 """NIfTI/NRRD volume I/O with explicit value and geometry contracts.
 
-Reading and writing use SimpleITK. NiBabel also checks NIfTI image values before
+SimpleITK determines physical geometry. NiBabel also checks NIfTI image values before
 extraction because SimpleITK replaces stored non-finite voxels with zero, and every
 NIfTI file is checked for completeness and gzip integrity because SimpleITK returns
 voxels from a truncated or damaged file without an error.
@@ -10,15 +10,19 @@ from __future__ import annotations
 
 import dataclasses
 import gzip
+import struct
 from collections.abc import Mapping
 from math import isfinite, prod
 from pathlib import Path
-from typing import Protocol, cast
+from typing import TYPE_CHECKING, Protocol, cast
 
 import numpy as np
 from numpy.typing import NDArray
 
 from mlxradiomics.contracts.types import HostArray
+
+if TYPE_CHECKING:
+    import SimpleITK as sitk
 
 _VOLUME_SUFFIXES = (".nii", ".nii.gz", ".nrrd", ".nhdr")
 # Block size of the forward-only validation reads. Requests of 16 MiB from a gzip stream
@@ -115,20 +119,37 @@ def _require_volume_path(path: str | Path) -> Path:
     return source
 
 
-def _require_single_file_nifti(source: Path) -> None:
+def _require_single_file_nifti(source: Path) -> bool:
     """Reject paired NIfTI/Analyze headers disguised as single-file ``.nii`` inputs.
 
+    Return whether this is a NIfTI-1 header with standard offset and identity scaling.
     SimpleITK reads header bytes as voxels for these names, so they must
     be converted to a single-file image or a supported NRRD before extraction.
     """
     with gzip.open(source, "rb") if source.name.endswith(".gz") else source.open("rb") as stream:
         header = stream.read(348)
     magic1, magic2 = header[344:348], header[4:8]
-    header1 = header[:4] in (b"\x5c\x01\0\0", b"\0\0\x01\x5c")
+    little = header[:4] == b"\x5c\x01\0\0"
+    header1 = little or header[:4] == b"\0\0\x01\x5c"
     header2 = header[:4] in (b"\x1c\x02\0\0", b"\0\0\x02\x1c")
     analyze = header1 and magic1 not in (b"n+1\0", b"ni1\0")
     if (header1 and magic1 == b"ni1\0") or (header2 and magic2 == b"ni2\0") or analyze:
         raise ValueError(f"detached NIfTI/Analyze input is unsupported: {source}")
+    # A missing or zero slope can hide a nonzero intercept in a NiBabel proxy.
+    # In that case SimpleITK still applies the intercept, even to float storage.
+    if not header1 or magic1 != b"n+1\0":
+        return False
+    return struct.unpack_from("<fff" if little else ">fff", header, 108) == (352.0, 1.0, 0.0)
+
+
+def _image_information(source: Path) -> sitk.ImageFileReader:
+    """Inspect the file metadata without loading its pixels."""
+    import SimpleITK as sitk
+
+    reader = sitk.ImageFileReader()
+    reader.SetFileName(source.as_posix())
+    reader.ReadImageInformation()
+    return reader
 
 
 def _read(path: str | Path, *, integer: bool) -> Volume:
@@ -141,40 +162,36 @@ def _read(path: str | Path, *, integer: bool) -> Volume:
     import SimpleITK as sitk
 
     source = _require_volume_path(path)
-    nifti = source.name.endswith((".nii", ".nii.gz"))
-    if nifti:
-        _require_single_file_nifti(source)
-    image = sitk.ReadImage(source.as_posix())
-    if image.GetDimension() not in (2, 3):
-        raise ValueError(f"expected a 2D or 3D volume: {source}")
-    if image.GetNumberOfComponentsPerPixel() != 1:
-        raise ValueError(f"expected a single-channel volume: {source}")
-    raw = sitk.GetArrayFromImage(image)
+    direct = None
+    if source.name.endswith((".nii", ".nii.gz")):
+        plain = _require_single_file_nifti(source)
+        reader = _image_information(source)
+        pixels = _validate_nifti_storage(source, values=not integer, reader=reader, plain=plain)
+        if pixels is not None:
+            direct = pixels, reader
+    if direct is not None:
+        raw, metadata = direct
+        # The image setters preserve the sign of zero differently from the
+        # file reader. Apply them to one pixel to retain identical map headers.
+        image = sitk.Image([1] * raw.ndim, sitk.sitkUInt8)
+        image.SetSpacing(metadata.GetSpacing())
+        image.SetOrigin(metadata.GetOrigin())
+        image.SetDirection(metadata.GetDirection())
+    else:
+        image = sitk.ReadImage(source.as_posix())
+        if image.GetDimension() not in (2, 3):
+            raise ValueError(f"expected a 2D or 3D volume: {source}")
+        if image.GetNumberOfComponentsPerPixel() != 1:
+            raise ValueError(f"expected a single-channel volume: {source}")
+        raw = sitk.GetArrayFromImage(image)
     spacing, origin, direction = tuple(reversed(image.GetSpacing())), image.GetOrigin(), (
         image.GetDirection()
     )
-    # GetArrayFromImage owns its pixels; keep geometry, then release ITK's second
-    # full buffer before checking the independent NIfTI value representation.
+    # GetArrayFromImage owns its pixels. Release ITK's copy before the finite scan.
     del image
-    if integer and raw.dtype.kind not in "biu":
-        # A 0/1 float mask or a NIfTI mask with scl_slope/scl_inter reaches here with
-        # integral values, so name the pixel type rather than the values.
-        raise ValueError(
-            "mask must contain integer labels stored as an integer pixel type without "
-            f"intensity scaling (read as {raw.dtype}): {source}"
-        )
-    array = np.asarray(raw)
-    # Integer pixels are finite by type, so only floating-point arrays are scanned.
-    if not integer and array.dtype.kind == "f":
-        flat = array.reshape(-1)
-        count = max(1, _NIFTI_VALIDATION_BYTES // max(array.itemsize, 8))
-        for start in range(0, array.size, count):
-            if not np.all(np.isfinite(flat[start:start + count])):
-                raise ValueError(f"image contains non-finite voxels: {source}")
-    if nifti:
-        _validate_nifti_storage(source, values=not integer)
+    _check_pixels(raw, source, integer)
     return Volume(
-        array=array,
+        array=raw,
         # SimpleITK orders spacing/origin/direction x-first; this package's arrays
         # follow NumPy axis order, so spacing (but not origin/direction) is reversed.
         spacing=spacing,
@@ -183,8 +200,28 @@ def _read(path: str | Path, *, integer: bool) -> Volume:
     )
 
 
-def _validate_nifti_storage(source: Path, *, values: bool) -> None:
-    """Reject an incomplete or damaged NIfTI file and, for images, stored nonfinite values.
+def _check_pixels(array: HostArray, source: Path, integer: bool) -> None:
+    """Use the same mask and finite-value rules for direct and converted data."""
+    if integer and array.dtype.kind not in "biu":
+        # A 0/1 float mask or a NIfTI mask with scl_slope/scl_inter reaches here with
+        # integral values, so name the pixel type rather than the values.
+        raise ValueError(
+            "mask must contain integer labels stored as an integer pixel type without "
+            f"intensity scaling (read as {array.dtype}): {source}"
+        )
+    # Integer pixels are finite by type, so only floating-point arrays are scanned.
+    if not integer and array.dtype.kind == "f":
+        flat = array.reshape(-1)
+        count = max(1, _NIFTI_VALIDATION_BYTES // max(array.itemsize, 8))
+        for start in range(0, array.size, count):
+            if not np.all(np.isfinite(flat[start:start + count])):
+                raise ValueError(f"image contains non-finite voxels: {source}")
+
+
+def _validate_nifti_storage(
+    source: Path, *, values: bool, reader: sitk.ImageFileReader, plain: bool,
+) -> HostArray | None:
+    """Validate the stream and retain unscaled scalar pixels when both readers agree.
 
     SimpleITK returns voxels from a NIfTI file that ends early, or whose gzip stream is
     damaged, without raising, so a cut-off mask would silently shrink the ROI. One
@@ -198,8 +235,9 @@ def _validate_nifti_storage(source: Path, *, values: bool) -> None:
     proxy over the same owned stream so gzip decompression never restarts between
     blocks. NiBabel 5.4's ``reshape`` loses ``keep_file_open``, so construct its
     documented proxy from public metadata instead. Integer storage with a finite
-    scaled range needs only the integrity check. The returned volume uses SimpleITK
-    pixels and geometry.
+    scaled range needs only the integrity check. For a scalar grid without
+    scaling, read those bytes into the final NumPy array during the integrity pass.
+    Other pixel types still use SimpleITK's conversions.
 
     Raises:
         ValueError: If the file is shorter than its header declares, its gzip stream
@@ -208,6 +246,7 @@ def _validate_nifti_storage(source: Path, *, values: bool) -> None:
     import zlib
 
     import nibabel as nib
+    import SimpleITK as sitk
     from nibabel.arrayproxy import ArrayProxy
 
     compressed = source.name.endswith(".gz")
@@ -226,16 +265,44 @@ def _validate_nifti_storage(source: Path, *, values: bool) -> None:
             info = np.iinfo(proxy.dtype.str)
             magnitude = max(-int(info.min), int(info.max))
             scan = not isfinite(magnitude * abs(proxy.slope) + abs(proxy.inter))
-        if not compressed and not scan:
-            return
+        pixel_type = {
+            sitk.sitkInt8: np.int8, sitk.sitkUInt8: np.uint8,
+            sitk.sitkInt16: np.int16, sitk.sitkUInt16: np.uint16,
+            sitk.sitkInt32: np.int32, sitk.sitkUInt32: np.uint32,
+            sitk.sitkInt64: np.int64, sitk.sitkUInt64: np.uint64,
+            sitk.sitkFloat32: np.float32, sitk.sitkFloat64: np.float64,
+        }.get(reader.GetPixelID())
+        direct = (
+            plain and pixel_type is not None and proxy.dtype.newbyteorder("=") == pixel_type
+            and proxy.slope == 1 and proxy.inter == 0
+            and len(proxy.shape) in (2, 3) and reader.GetSize() == proxy.shape
+        )
+        if not compressed and not scan and not direct:
+            return None
         # Scaling can promote to float64 (complex128 for a complex source, which the
         # volume contract later rejects). Bound both stored and scaled block payload.
         count = max(
             1, _NIFTI_VALIDATION_BYTES // np.result_type(proxy.dtype, np.float64).itemsize,
         )
         factory = cast(_NiftiProxyFactory, ArrayProxy)
+        pixels = None
         with gzip.open(source, "rb") if compressed else source.open("rb") as stream:
-            if scan:
+            if direct:
+                # X is fastest in NIfTI and last in a C-order SimpleITK array.
+                pixels = np.empty(proxy.shape[::-1], dtype=proxy.dtype)
+                raw = memoryview(pixels).cast("B")
+                stream.seek(proxy.offset)
+                for start in range(0, len(raw), _NIFTI_VALIDATION_BYTES):
+                    block = raw[start:start + _NIFTI_VALIDATION_BYTES]
+                    if stream.readinto(block) != len(block):
+                        raise ValueError(
+                            f"NIfTI file holds {stream.tell()} of the {declared} bytes its "
+                            f"header declares: {source}"
+                        )
+                if not proxy.dtype.isnative:
+                    pixels.byteswap(inplace=True)
+                    pixels = pixels.view(proxy.dtype.newbyteorder("="))
+            elif scan:
                 flat = factory(
                     stream, ((size,), proxy.dtype, proxy.offset, proxy.slope, proxy.inter),
                     mmap=False,
@@ -254,6 +321,7 @@ def _validate_nifti_storage(source: Path, *, values: bool) -> None:
                         f"NIfTI file holds {stored} of the {declared} bytes its header "
                         f"declares: {source}"
                     )
+        return pixels
     except (EOFError, gzip.BadGzipFile, zlib.error) as error:
         raise ValueError(f"damaged gzip stream ({error}): {source}") from error
 
@@ -264,15 +332,10 @@ def read_image_dimension(path: str | Path) -> int:
     The runner needs this before parsing dimension-dependent parameters. Full image
     validation still belongs to ``read_image`` when spatial preprocessing loads pixels.
     """
-    import SimpleITK as sitk
-
     source = _require_volume_path(path)
     if source.name.endswith((".nii", ".nii.gz")):
         _require_single_file_nifti(source)
-    reader = sitk.ImageFileReader()
-    reader.SetFileName(source.as_posix())
-    reader.ReadImageInformation()
-    return reader.GetDimension()
+    return _image_information(source).GetDimension()
 
 
 def read_image(path: str | Path) -> Volume:

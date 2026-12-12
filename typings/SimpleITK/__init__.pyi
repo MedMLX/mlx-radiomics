@@ -10,10 +10,19 @@ from numpy.typing import NDArray
 sitkNearestNeighbor: Final[int]
 sitkLinear: Final[int]
 sitkBSpline: Final[int]
+sitkInt8: Final[int]
+sitkUInt8: Final[int]
+sitkInt16: Final[int]
+sitkUInt16: Final[int]
+sitkInt32: Final[int]
+sitkUInt32: Final[int]
+sitkInt64: Final[int]
+sitkUInt64: Final[int]
 sitkFloat32: Final[int]
 sitkFloat64: Final[int]
 
 class Image:
+    def __init__(self, size: Sequence[int], valueEnum: int) -> None: ...
     def GetDimension(self) -> int: ...
     def GetSize(self) -> tuple[int, ...]: ...
     def GetPixelID(self) -> int: ...

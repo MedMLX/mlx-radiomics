@@ -1,5 +1,6 @@
 """Independent physical-grid expectations for image-file input."""
 
+import struct
 from collections.abc import Mapping
 from itertools import product
 from pathlib import Path
@@ -23,6 +24,7 @@ from mlxradiomics.workflows.extraction import extract_files
 
 class _NiftiHeader(Protocol):
     def set_slope_inter(self, slope: float, inter: float) -> None: ...
+    def set_data_dtype(self, dtype: type[np.int16]) -> None: ...
 
 
 class _WritableNifti(Protocol):
@@ -461,6 +463,55 @@ def test_spatial_paths_do_not_merge_large_adjacent_labels(tmp_path: Path, mode: 
         pair = load_image_pair(*_write_pair(tmp_path, image, mask), settings=options,
                                image_settings=spatial)
         np.testing.assert_array_equal(pair.mask.array, labels)
+
+
+@pytest.mark.parametrize("ndim", [2, 3])
+@pytest.mark.parametrize("endian", ["<", ">"])
+@pytest.mark.parametrize("suffix", [".nii", ".nii.gz"])
+def test_unscaled_nifti_matches_itk_pixels_and_grid(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ndim: int, endian: str, suffix: str,
+) -> None:
+    crop = np.s_[105:109, 215:220, 62:68] if ndim == 3 else np.s_[105:109, 215:220, 64]
+    values, _, _ = hcc_crop(crop)
+    affine = np.array([
+        [0.0, -1.5, 0.0, 0.0], [0.75, 0.0, 0.0, 0.0],
+        [0.0, 0.0, -2.5, 0.0], [0.0, 0.0, 0.0, 1.0],
+    ])
+    writer = cast(_NiftiWriter, nib)
+    image = writer.Nifti1Image(
+        values.astype(np.int16), affine, header=writer.Nifti1Header(endianness=endian),
+    )
+    image.header.set_data_dtype(np.int16)
+    path = tmp_path / f"integer{suffix}"
+    writer.save(image, str(path))
+    # Split some two-byte pixels across validation blocks.
+    monkeypatch.setattr("mlxradiomics.imaging.io._NIFTI_VALIDATION_BYTES", 13)
+    expected = sitk.ReadImage(str(path))
+    for read in (read_image, read_mask):
+        volume = read(path)
+        np.testing.assert_array_equal(volume.array, sitk.GetArrayFromImage(expected), strict=True)
+        assert volume.array.flags.c_contiguous and volume.array.flags.writeable
+        assert volume.spacing == expected.GetSpacing()[::-1]
+        # Signed zeros propagate into both the NIfTI sform and qform.
+        assert np.asarray(volume.origin).tobytes() == np.asarray(expected.GetOrigin()).tobytes()
+        direction = np.asarray(expected.GetDirection()).tobytes()
+        assert np.asarray(volume.direction).tobytes() == direction
+
+
+@pytest.mark.parametrize("slope", [0.0, float("nan"), 1.0])
+def test_nifti_preserves_itk_intercept_when_proxy_normalizes_slope(
+    tmp_path: Path, slope: float,
+) -> None:
+    values, _, _ = hcc_crop(np.s_[105:109, 215:220, 62:68])
+    path = tmp_path / "intercept.nii"
+    sitk.WriteImage(sitk.GetImageFromArray(values.astype(np.float32)), path)
+    # NiBabel reports identity scaling for the first two headers. SimpleITK
+    # still applies the intercept when it reads these float32 pixels.
+    with path.open("r+b") as stream:
+        stream.seek(112)
+        stream.write(struct.pack("<ff", slope, 4.25))
+    expected = sitk.GetArrayFromImage(sitk.ReadImage(str(path)))
+    np.testing.assert_array_equal(read_image(path).array, expected, strict=True)
 
 
 @pytest.mark.parametrize("ndim", [2, 3])
