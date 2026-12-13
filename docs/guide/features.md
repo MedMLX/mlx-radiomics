@@ -29,6 +29,10 @@ from mlxradiomics import Settings
 Settings(features=("shape_MeshVolume", "firstorder_Mean", "glcm_Contrast"))
 ```
 
+`firstorder_CoefficientOfVariation` (standard deviation over mean) and
+`firstorder_QuartileCoefficientOfDispersion` (`(P75 - P25) / (P75 + P25)`) are NaN when
+their denominator is exactly zero, as for a ROI with mean 0.
+
 Calculation conventions are separate `Settings` fields with IBSI defaults.
 Select alternative definitions individually (see [Conventions](python-api.md#conventions)). The catalog
 below maps public feature names to IBSI identifiers.

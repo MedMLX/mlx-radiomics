@@ -140,8 +140,8 @@ intended scientific method:
 | `covariance_divisor` | `"n-1"` | `"n"` | Divisor of the voxel-center covariance behind the shape axes and the approximate enclosing ellipsoid |
 | `ellipsoid_area` | `"ibsi-series"` | `"exact"` | Surface area of the approximate enclosing ellipsoid in its area density |
 | `kurtosis` | `"excess"` | `"raw"` | First-order kurtosis with or without subtracting three |
-| `zero_variance_moments` | `"zero"` | `"nan"` | Skewness and kurtosis of a zero-variance ROI |
-| `ngtdm_singular_cases` | `"ibsi-caps"` | `"unadjusted"` | Coarseness capped at 1e6, busyness 0 with one occupied level, strength 0 for zero differences |
+| `zero_variance_moments` | `"zero"` | `"nan"` | First-order skewness and kurtosis of a zero-variance ROI; intensity-histogram skewness and kurtosis are 0 regardless |
+| `ngtdm_singular_cases` | `"ibsi-caps"` | `"unadjusted"` | Coarseness capped at 1e6, busyness 0 with one occupied level, strength 0 for zero differences; `unadjusted` returns infinity for these singular cases |
 | `neighborhood_support` | `"closed-radius"` | `"distances"` | NGLDM/NGTDM neighborhood: every voxel within `neighborhood_radius`, or the shells in `distances` |
 | `bin_origin` | `"resegment-or-minimum"` | `"zero-lattice"` | Origin of a fixed-bin-size lattice when `bin_anchor` is `None` |
 | `constant_roi_bin` | `"first"` | `"middle"` | Gray level of a constant ROI under `bin_count` |

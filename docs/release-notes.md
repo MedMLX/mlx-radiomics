@@ -4,6 +4,8 @@
 
 `extract_lazy` and `extract_lazy_files` extract voxel features once and build each float32 map when it is read. Reading 24 maps of a 512 × 512 × 99 CT peaked at 0.9 GB instead of 3.2 GB on an M5 Max.
 
+`firstorder_CoefficientOfVariation` and `firstorder_QuartileCoefficientOfDispersion` return NaN instead of infinity when their denominator is exactly zero.
+
 ## 1.3.0
 
 Adds 3D moment-invariant features, per-lesion ROI extraction, and numerical fixes for high gray-level counts and float32 powers.
@@ -31,9 +33,10 @@ Enables Simoncelli and Riesz filtering, including both Riesz bases and steered v
 Speeds up voxel-map and ROI radiomics extraction by up to 168.6×, cuts peak memory for large derived images, and hardens input validation and texture arithmetic.
 
 ### Performance
-- **Much faster voxel-map and ROI extraction.** Warm medians from six paired rounds on an Apple M5 Max ([benchmark inputs and measurements](https://github.com/MedMLX/mlx-radiomics/blob/v1.2.0/docs/technical.md#120-extraction-timings)):
 
-| Workload | 1.1.0 warm | 1.2.0 warm | Speedup |
+Warm extraction times on an Apple M5 Max:
+
+| Workload | 1.1.0 | 1.2.0 | Speedup |
 | --- | ---: | ---: | ---: |
 | HCC tumor, two unmasked voxel maps | 2,059.1 ms | 12.2 ms | 168.6× |
 | HCC tumor crop, Laws energy and two ROI statistics | 600.7 ms | 26.0 ms | 23.1× |
@@ -43,14 +46,14 @@ Speeds up voxel-map and ROI radiomics extraction by up to 168.6×, cuts peak mem
 | HCC liver, 107 ROI features | 229.9 ms | 115.0 ms | 2.00× |
 | HCC tumor crop, three radius-two texture maps | 29.0 ms | 25.2 ms | 1.15× |
 
-- **Lower peak memory on large derived images.** LoG, Laws, and separable wavelet filters use smaller intermediate buffers; three wavelet bands on a full HCC CT add 4.63 GiB to peak process memory instead of 21.11 GiB on an M5 Max.
+LoG, Laws, and separable wavelet filters also need less memory. Three wavelet bands on a full HCC CT add 4.63 GiB to peak process memory instead of 21.11 GiB. Inputs and methods are in the [technical notes](https://github.com/MedMLX/mlx-radiomics/blob/v1.2.0/docs/technical.md#120-extraction-timings).
 
 ### Fixes
 - **Incomplete NIfTI inputs raise `ValueError`.** Files shorter than their header declares and compressed files with a damaged gzip stream now fail immediately.
 - **Invalid parameters fail before extraction.** Empty `featureClass` lists, repeated YAML keys, and unsupported NumPy scalar types now name the offending field or key, and IVH errors state the integer intensity and range-bound requirements.
 - **Export and study runs preserve completed work on error.** Failed scratch writes raise `OSError` naming `scratch_dir` or `max_scratch_mib`. If a case exceeds the ROI working-memory budget, `run_study` records the failure and continues.
 - **Undefined shape features return NaN.** `shape_CentreOfMassShift` with a zero intensity sum and approximate enclosing ellipsoid densities for rank-deficient ROIs now return NaN.
-- **Texture arithmetic handles large gray-level counts.** NGTDM contrast avoids integer overflow at 46,342 or more occupied levels; squaring texture variances by multiplication and the new Metal ROI GLCM MCC eigensolver can change the last digits of prior results.
+- **Texture arithmetic handles large gray-level counts.** NGTDM contrast no longer overflows at 46,342 or more occupied gray levels. Texture variances and ROI GLCM `MCC` can change in their last digits.
 - **LBP3D resolves near-threshold samples in integer CT and MR ROIs.** Samples near a rounding boundary evaluate in float64 with SciPy, while exact ties still raise `ValueError`.
 
 ## 1.1.0
@@ -86,7 +89,7 @@ Adds float32 voxel-map storage, cuts input memory and multi-label study I/O, and
 
 ## 1.0.1
 
-Updates the README and getting-started install command to `uv pip install "mlxradiomics>=1.0.1"` to match medmlx.org. There are no code changes, so 1.0.0 users do not need to upgrade.
+Updates the README and getting-started install command to `uv pip install "mlxradiomics>=1.0.1"`. There are no code changes, so 1.0.0 users do not need to upgrade.
 
 ## 1.0.0
 
@@ -98,4 +101,4 @@ First stable release of `mlxradiomics`, extracting 190 radiomics features and vo
 uv pip install mlxradiomics
 ```
 
-See the [README](https://github.com/MedMLX/mlx-radiomics/blob/v1.0.0/README.md), [Python guide](https://github.com/MedMLX/mlx-radiomics/blob/main/docs/guide/python-api.md#conventions), [runner guide](https://github.com/MedMLX/mlx-radiomics/blob/main/docs/guide/runner.md), and [Limits](https://github.com/MedMLX/mlx-radiomics/blob/main/docs/guide/limits.md).
+See the [README](https://github.com/MedMLX/mlx-radiomics/blob/v1.0.0/README.md), [Python guide](https://github.com/MedMLX/mlx-radiomics/blob/v1.0.0/docs/guide/python-api.md#conventions), [runner guide](https://github.com/MedMLX/mlx-radiomics/blob/v1.0.0/docs/guide/runner.md), and [Limits](https://github.com/MedMLX/mlx-radiomics/blob/v1.0.0/docs/guide/limits.md).

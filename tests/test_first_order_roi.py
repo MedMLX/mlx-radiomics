@@ -36,3 +36,21 @@ def test_integer_roi_total_energy_keeps_physical_underflow_error() -> None:
             image, mask, spacing=(2.0**-45,) * 3,
             settings=Settings(features=("firstorder_TotalEnergy",)),
         )
+
+
+@pytest.mark.parametrize(("values", "expected"), [
+    ([-1.0, 1.0, -1.0, 1.0], (np.nan, np.nan)),
+    ([-3.0, -1.0, 1.0, 3.0], (np.nan, np.nan)),
+    ([0.0, 0.0, 0.0, 0.0], (np.nan, np.nan)),
+    ([2.0, 2.0, 2.0, 2.0], (0.0, 0.0)),
+])
+def test_zero_denominator_ratios_are_nan(
+    values: list[float], expected: tuple[float, float],
+) -> None:
+    image = np.array(values, dtype=np.float32).reshape(1, 1, 4)
+    mask = np.ones(image.shape, dtype=np.uint8)
+    names = ("firstorder_CoefficientOfVariation", "firstorder_QuartileCoefficientOfDispersion")
+    result = extract(image, mask, settings=Settings(features=names, bin_count=4))
+    np.testing.assert_array_equal(
+        [result.features[f"original_{name}"] for name in names], expected,
+    )

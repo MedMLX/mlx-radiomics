@@ -529,7 +529,10 @@ class _FirstOrderTerms:
             upper_high, upper_low, lower_high, lower_low,
         )
         sum_high, sum_low = subtract_pairs(upper_high, upper_low, -lower_high, -lower_low)
-        return (difference_high + difference_low) / (sum_high + sum_low)
+        denominator = sum_high + sum_low
+        return mx.where(
+            denominator != 0, (difference_high + difference_low) / denominator, float("nan"),
+        )
 
     @cached_property
     def robust(self) -> tuple[mx.array, mx.array]:
@@ -669,7 +672,9 @@ _FIRST_ORDER_OUTPUTS: dict[str, _Term] = {
     "MedianAbsoluteDeviation": lambda t: t.median_abs_deviation,
     # Coefficient of variation is dimensionless; evaluate the scaled population standard
     # deviation before dividing by the reported mean.
-    "CoefficientOfVariation": lambda t: t.deviation / t.mean,
+    "CoefficientOfVariation": lambda t: mx.where(
+        t.mean != 0, t.deviation / t.mean, float("nan"),
+    ),
     "QuartileCoefficientOfDispersion": lambda t: t.quartile_coefficient,
     "RobustMeanAbsoluteDeviation": lambda t: t.robust[1],
     "Mean": lambda t: t.mean,
@@ -743,7 +748,8 @@ def first_order(
     absolute distance from the mean.  MedianAbsoluteDeviation is the mean absolute
     distance from the median (not the median of the deviations).  CoefficientOfVariation
     is the population standard deviation divided by the mean, and
-    QuartileCoefficientOfDispersion is ``(P75 - P25) / (P75 + P25)``.
+    QuartileCoefficientOfDispersion is ``(P75 - P25) / (P75 + P25)``; each is NaN when
+    its denominator is exactly zero.
     Minimum, Maximum, Range and the percentiles are selected and interpolated in source
     order, so Range and InterquartileRange retain residual-scale differences. Mean,
     percentiles and the other outputs are float32. Mean reduces the value and residual

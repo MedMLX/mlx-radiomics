@@ -70,4 +70,7 @@ under every setting:
 | Skewness and kurtosis of a constant ROI that is not integer-valued, such as the `logarithm` image of a flat region | 0 | 1: the mean misses the constant by one ulp, so the zero-variance check does not apply |
 | LBP3D `lbp-3D-m<k>` images | Norm of the degree k−1 spherical-harmonic band, each icosphere vertex weighted by its solid angle | Unweighted vertex sums scale every level by (N/4π)^1.5 for N vertices, 6.11 at the default subdivision. Polar and azimuth angles reach `scipy.special.sph_harm` swapped, so `m2` and higher are not spherical-harmonic bands. On HCC CT ROIs `m1` is 6.1 and `m2` about 13 times the mlxradiomics value; `lbp-3D-k` agrees |
 | Resampled integer images | Resampled intensities stay floating point | Cast back to the input pixel type, which truncates an int16 CT |
+| Relative resegmentation (`resegmentMode: relative`) with a negative ROI maximum | Bounds are scaled by the maximum, then ordered; a two-bound range keeps the voxels between them | Scales the sorted fractions, so the bounds swap and a two-bound range raises `ValueError` |
+| Resegmentation that retains one ROI voxel in ROI mode | Accepted; features are computed on that voxel | Raises `ValueError` at one or fewer retained voxels |
+| NGTDM at a ROI voxel with no ROI neighbor | Excluded from the occurrence counts and differences, as IBSI defines | Counted in the occurrence count with a zero difference |
 | LoG image names | `sigma: [1]` names the image `log-sigma-1-0-mm-3D` | `log-sigma-1-mm-3D`; `sigma: [1.0]` gives the same name in both |

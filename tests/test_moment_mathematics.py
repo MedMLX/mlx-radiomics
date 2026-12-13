@@ -554,7 +554,7 @@ def test_shifted_energy_and_rms_classify_finite_sum_overflow_as_infinity(
 @pytest.mark.parametrize("voxel", [False, True], ids=["roi", "voxel"])
 def test_coefficient_of_variation_survives_cancelling_mean(voxel: bool) -> None:
     # A plain float32 tree loses the source middle voxel beside cancelling endpoints
-    # and reports an infinite coefficient of variation.
+    # and incorrectly reports a zero mean.
     line = hcc_patch((1, 3))[0].reshape(-1)
     line[[0, -1]] = 1e8, -1e8
     image = np.tile(line, (3, 1)) if voxel else line[None, :]
@@ -580,16 +580,15 @@ def test_coefficient_of_variation_survives_cancelling_mean(voxel: bool) -> None:
         )
 
 
-def test_true_zero_mean_keeps_infinite_coefficient_of_variation() -> None:
-    # Exactly opposite representable sources still mean zero; the compensated reduction
-    # must not turn that valid classification into an error or a finite value.
+def test_true_zero_mean_has_undefined_coefficient_of_variation() -> None:
+    # Exactly opposite representable values must still give a zero denominator.
     image = _ct_range(2, -1e8, 1e8)
     result = extract(image, np.ones(image.shape, dtype=np.uint8), settings=settings_for(
         "pyradiomics",
         features=("firstorder_Mean", "firstorder_CoefficientOfVariation"), bin_count=2,
     ))
     assert _roi_value(result, "Mean") == 0.0
-    assert np.isposinf(_roi_value(result, "CoefficientOfVariation"))
+    assert np.isnan(_roi_value(result, "CoefficientOfVariation"))
 
 
 def _direct_first_order(

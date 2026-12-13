@@ -43,6 +43,11 @@ MODEL = {
         "ROI and voxel radiomics features for one image and label mask on "
         "Apple Silicon using native MLX."
     ),
+    "example_arguments": {
+        "image_path": "ct.nii.gz",
+        "mask_path": "mask.nii.gz",
+        "output_dir": "radiomics_out",
+    },
 }
 
 
