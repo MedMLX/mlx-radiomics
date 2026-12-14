@@ -2,7 +2,6 @@
 
 import struct
 from collections.abc import Mapping
-from itertools import product
 from pathlib import Path
 from typing import Literal, Protocol, cast
 
@@ -11,6 +10,7 @@ import numpy as np
 import pytest
 import SimpleITK as sitk
 from numpy.typing import NDArray
+from radiomics_reference.mathematics import gradient_magnitude, masked_neighborhood_mean
 from radiomics_reference.real_images import hcc_crop
 
 from mlxradiomics.config.settings import Settings
@@ -142,48 +142,6 @@ def _numpy_image(values: NDArray[np.float64], template: sitk.Image) -> sitk.Imag
     return image
 
 
-def _gradient_magnitude(
-    values: NDArray[np.float64],
-    spacing: tuple[float, ...],
-) -> NDArray[np.float64]:
-    """Return the central-difference gradient magnitude with replicated edge voxels."""
-    squared = np.zeros_like(values)
-    for axis, step in enumerate(spacing):
-        indexes = np.arange(values.shape[axis], dtype=np.int64)
-        left = np.take(values, np.maximum(indexes - 1, 0), axis=axis)
-        right = np.take(values, np.minimum(indexes + 1, values.shape[axis] - 1), axis=axis)
-        squared += ((right - left) / (2 * step)) ** 2
-    return np.sqrt(squared)
-
-
-def _masked_neighborhood_means(
-    values: NDArray[np.float64],
-    labels: NDArray[np.generic],
-    label: int,
-    radius: int = 1,
-) -> NDArray[np.float64]:
-    """Return each ROI voxel's mean over ROI voxels in its cubic neighborhood.
-
-    Positions outside the array are excluded, as a masked kernel requires. Centers
-    outside the ROI remain 0, matching voxel-map backgrounds.
-    """
-    roi = np.asarray(labels) == label
-    output = np.zeros(values.shape, dtype=np.float64)
-    offsets = np.asarray(
-        list(product(range(-radius, radius + 1), repeat=values.ndim)),
-        dtype=np.int64,
-    )
-    shape = np.asarray(values.shape, dtype=np.int64)
-    for center in np.argwhere(roi):
-        neighbors = center + offsets
-        inside = np.all((neighbors >= 0) & (neighbors < shape), axis=1)
-        selected = neighbors[inside]
-        selected = selected[roi[tuple(selected.T)]]
-        if len(selected):
-            output[tuple(center)] = float(np.mean(values[tuple(selected.T)]))
-    return output
-
-
 @pytest.mark.parametrize("spacing", [(1.0, 1.0, 1.0), (0.0, 1.5, 0.0), (2.2, 1.5, 0.7)])
 @pytest.mark.parametrize("interpolator", list(Interpolator))
 @pytest.mark.parametrize("reflected", [False, True])
@@ -267,11 +225,11 @@ def test_normalization_precedes_resampling_and_runs_once(
     expected_values = np.asarray(sitk.GetArrayFromImage(expected), dtype=np.float64)
     labels = np.asarray(sitk.GetArrayFromImage(expected_mask))
     if filtered:
-        expected_values = _gradient_magnitude(expected_values, expected.GetSpacing()[::-1])
+        expected_values = gradient_magnitude(expected_values, expected.GetSpacing()[::-1])
     name = "gradient" if filtered else "original"
     key = f"{name}_firstorder_Mean"
     if voxel:
-        expected_map = _masked_neighborhood_means(expected_values, labels, 1)
+        expected_map = masked_neighborhood_mean(expected_values, labels == 1)
         with voxel_map_store(expected_values.shape, (key,)) as store:
             result = extract_files(
                 *paths,
@@ -353,7 +311,7 @@ def test_streamed_coordinates_use_the_oblique_processed_grid(
         )
     values = np.asarray(sitk.GetArrayFromImage(expected), dtype=np.float64)
     labels = np.asarray(sitk.GetArrayFromImage(expected_mask))
-    expected_values = _masked_neighborhood_means(values, labels, 17)
+    expected_values = masked_neighborhood_mean(values, labels == 17)
     collected = np.zeros(values.shape, dtype=np.float32)
     coordinates: list[NDArray[np.int32]] = []
 

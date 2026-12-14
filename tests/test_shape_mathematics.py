@@ -113,10 +113,17 @@ def test_single_slice_roi_has_undefined_enclosing_ellipsoid_densities() -> None:
 def test_collinear_population_has_zero_transverse_axes(scale: float) -> None:
     mask = np.zeros((4, 4, 4), np.uint8)
     mask[np.arange(4), np.arange(4), np.arange(4)] = 1
-    values = _values(mask, (scale, 1.5 * scale, 2 * scale), AXIS_FEATURES)
+    names = (
+        *AXIS_FEATURES,
+        "VolumeDensityApproximateEnclosingEllipsoid",
+        "AreaDensityApproximateEnclosingEllipsoid",
+    )
+    values = _values(mask, (scale, 1.5 * scale, 2 * scale), names)
     assert values["MajorAxisLength"] == pytest.approx(4 * sqrt(9.0625) * scale, rel=1e-6)
     for name in ("MinorAxisLength", "LeastAxisLength", "Elongation", "Flatness"):
         assert values[name] == pytest.approx(0, abs=1e-6 * scale)
+    assert np.isnan(values["VolumeDensityApproximateEnclosingEllipsoid"])
+    assert np.isnan(values["AreaDensityApproximateEnclosingEllipsoid"])
 
 
 def test_thin_full_rank_shape_keeps_positive_least_axis() -> None:

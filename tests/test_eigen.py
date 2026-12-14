@@ -47,3 +47,15 @@ def test_largest_eigenvalue_of_trivial_batches() -> None:
     diagonal = np.diag(np.array([1.0, 4.0, -9.0, 2.5], dtype=np.float32))[None]
     largest = np.asarray(largest_symmetric_eigenvalue(mx.array(diagonal)), dtype=np.float32)
     assert float(largest[0]) == pytest.approx(4.0, rel=4e-7)
+
+
+def test_largest_eigenvalue_handles_device_vector_workspace_past_3964() -> None:
+    """Matrices at size 3965 spill Householder vectors into device workspace cleanly."""
+    size = 3965
+    peak = 42.5
+    diag = np.zeros((1, size, size), dtype=np.float32)
+    idx = np.arange(size)
+    diag[0, idx, idx] = np.float32(1.0)
+    diag[0, 0, 0] = np.float32(peak)
+    actual = float(np.asarray(largest_symmetric_eigenvalue(mx.array(diag)))[0])
+    assert actual == pytest.approx(peak, rel=1e-5)

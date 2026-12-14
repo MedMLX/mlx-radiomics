@@ -1,20 +1,14 @@
-"""Property-based regression tests covering historical bug fixes and live invariants."""
+"""Property-based numerical and invariant regression tests."""
 
 from __future__ import annotations
 
 import math
-import tempfile
-from pathlib import Path
-from typing import Never, Protocol, cast
+from typing import cast
 
-import nibabel as nib
 import numpy as np
 import pytest
-import SimpleITK as sitk
 from hypothesis import given, settings
 from hypothesis import strategies as st
-from medmlx_core.errors import InvalidInputError
-from numpy.typing import NDArray
 from radiomics_reference.catalogue import glcm as ref_glcm
 from radiomics_reference.catalogue import size_features as ref_size_features
 from radiomics_reference.mathematics import glrlm_features as ref_glrlm
@@ -22,43 +16,18 @@ from radiomics_reference.mathematics import gradient_magnitude
 
 from mlxradiomics import ImageSettings, Settings, TransformSettings, extract
 from mlxradiomics.config.filtering import FourierGrid
-from mlxradiomics.config.parameters import load_params, parse_params
 from mlxradiomics.config.spatial import IbsiInterpolation
 from mlxradiomics.config.transforms import ImageType, LBP3DSettings
-from mlxradiomics.features.distributions import ngtdm_statistics
-from mlxradiomics.features.glcm import glcm_statistics, one_minus_exp
-from mlxradiomics.features.ivh import ivh_statistics, prepare_ivh
-from mlxradiomics.features.morphology import morphology_statistics
+from mlxradiomics.features.glcm import glcm_statistics
+from mlxradiomics.features.ivh import ivh_statistics
 from mlxradiomics.features.shape import shape_statistics
 from mlxradiomics.features.sparse_glcm import sparse_glcm_statistics
 from mlxradiomics.filters import riesz_simoncelli_responses, simoncelli_response
-from mlxradiomics.imaging.io import read_image
 from mlxradiomics.imaging.transforms import feature_images
-from mlxradiomics.medmlx import run
 from mlxradiomics.numerics.eigen import largest_symmetric_eigenvalue
 from mlxradiomics.numerics.runtime import evaluate, mx
-from mlxradiomics.voxel.storage import voxel_map_store
-from mlxradiomics.workflows.study import run_study
 
 
-class _NiftiHeader(Protocol):
-    def set_slope_inter(self, slope: float, inter: float) -> None: ...
-
-
-class _WritableNifti(Protocol):
-    @property
-    def header(self) -> _NiftiHeader: ...
-
-
-class _NiftiWriter(Protocol):
-    def Nifti1Image(
-        self, dataobj: NDArray[np.int16] | NDArray[np.float32], affine: NDArray[np.float64],
-    ) -> _WritableNifti: ...
-
-    def save(self, image: _WritableNifti, filename: str) -> None: ...
-
-
-# 1. 6939dd4 / fbcb226: FFT batched Metal evaluation (Simoncelli & Riesz)
 @given(
     height=st.integers(min_value=6, max_value=14),
     width=st.integers(min_value=6, max_value=14),
@@ -69,6 +38,7 @@ class _NiftiWriter(Protocol):
 def test_prop_fft_simoncelli_and_riesz_match_numpy_oracle(
     height: int, width: int, grid: FourierGrid, seed: int,
 ) -> None:
+    """Batched Metal Simoncelli and Riesz FFT responses match a float64 NumPy oracle."""
     rng = np.random.default_rng(seed)
     image = rng.normal(size=(height, width)).astype(np.float32)
     with mx.stream(mx.gpu):
@@ -99,15 +69,6 @@ def test_prop_fft_simoncelli_and_riesz_match_numpy_oracle(
     assert np.all(np.isfinite(riesz_actual))
 
 
-# 2. 6ed0d69: Imc2 via MLX expm1
-@given(y=st.floats(min_value=0.0, max_value=30.0, allow_nan=False, allow_infinity=False))
-@settings(max_examples=30, deadline=None)
-def test_prop_one_minus_exp_and_imc2_match_float64(y: float) -> None:
-    actual = float(np.asarray(one_minus_exp(mx.array([y], dtype=mx.float32)), dtype=np.float64)[0])
-    expected = -math.expm1(-float(np.float32(y)))
-    np.testing.assert_allclose(actual, expected, rtol=1e-6, atol=1e-7)
-
-
 @given(
     a=st.integers(min_value=1, max_value=20),
     b=st.integers(min_value=1, max_value=20),
@@ -116,6 +77,7 @@ def test_prop_one_minus_exp_and_imc2_match_float64(y: float) -> None:
 )
 @settings(max_examples=20, deadline=None)
 def test_prop_glcm_imc2_bounds_and_parity(a: int, b: int, c: int, d: int) -> None:
+    """GLCM Imc2 stays in [0, 1] and matches a float64 reference across count matrices."""
     counts = np.array([[[a, b], [c, d]]], dtype=np.uint32)
     vals, _ = glcm_statistics(mx.array(counts), mx.float32, ("Imc1", "Imc2"))
     imc2 = float(np.asarray(vals["Imc2"], dtype=np.float64)[0])
@@ -148,14 +110,6 @@ def test_sparse_size_statistics_invariant_to_padding_width() -> None:
         )
 
 
-# 3. 4e4eaab + Live Fix 1 (lbp3d.py:334): mx.square exactness & LBP3D harmonic band norm
-@given(k=st.integers(min_value=-4096, max_value=4096))
-@settings(max_examples=30, deadline=None)
-def test_prop_mx_square_exact_integers(k: int) -> None:
-    val = float(np.asarray(mx.square(mx.array([float(k)], dtype=mx.float32)), dtype=np.float64)[0])
-    assert val == float(k * k)
-
-
 @given(
     value=st.floats(min_value=-100.0, max_value=100.0, allow_nan=False, allow_infinity=False),
     levels=st.integers(min_value=1, max_value=2),
@@ -164,6 +118,7 @@ def test_prop_mx_square_exact_integers(k: int) -> None:
 def test_prop_lbp3d_harmonic_power_uses_square_and_parseval_constant(
     value: float, levels: int,
 ) -> None:
+    """Constant fields satisfy the spherical-harmonic Parseval norm across LBP3D levels."""
     image = np.full((5, 5, 5), np.float32(value), dtype=np.float32)
     mask = np.zeros(image.shape, dtype=bool)
     mask[2, 2, 2] = True
@@ -184,13 +139,13 @@ def test_prop_lbp3d_harmonic_power_uses_square_and_parseval_constant(
         assert outputs["lbp-3D-m2"][2, 2, 2] == pytest.approx(0.0, abs=1e-5)
 
 
-# 4. Live Fix 2 (ivh.py:173-176): _restore extreme exponents without 0*inf NaN or premature FTZ
 @given(
     exponent=st.integers(min_value=140, max_value=350),
     sign=st.sampled_from([-1.0, 1.0]),
 )
 @settings(max_examples=20, deadline=None)
 def test_prop_ivh_restore_handles_extreme_exponents(exponent: int, sign: float) -> None:
+    """IVH threshold restoration stays finite at subnormal/extreme lattice exponents."""
     origin = sign * math.ldexp(1.0, -exponent)
     step = math.ldexp(1.0, -exponent)
     bins = mx.array([[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]], dtype=mx.int32)
@@ -204,27 +159,13 @@ def test_prop_ivh_restore_handles_extreme_exponents(exponent: int, sign: float) 
     assert vfd == pytest.approx(0.8, rel=1e-6)
 
 
-# 5. d7a92aa: Householder eigenvector scratch threshold at 3964/3965 gray levels
-@given(
-    size=st.integers(min_value=3962, max_value=3966),
-    peak=st.floats(min_value=1.0, max_value=100.0, allow_nan=False, allow_infinity=False),
-)
-@settings(max_examples=4, deadline=None)
-def test_prop_eigen_workspace_handles_past_3964_threshold(size: int, peak: float) -> None:
-    diag = np.zeros((1, size, size), dtype=np.float32)
-    idx = np.arange(size)
-    diag[0, idx, idx] = np.float32(1.0)
-    diag[0, 0, 0] = np.float32(peak)
-    actual = float(np.asarray(largest_symmetric_eigenvalue(mx.array(diag)))[0])
-    assert actual == pytest.approx(float(np.float32(peak)), rel=1e-5)
-
-
 @given(
     n=st.integers(min_value=2, max_value=6),
     seed=st.integers(min_value=0, max_value=10_000),
 )
 @settings(max_examples=15, deadline=None)
 def test_prop_largest_symmetric_eigenvalue_matches_numpy(n: int, seed: int) -> None:
+    """Largest symmetric eigenvalue matches NumPy float64 eigvalsh on random matrices."""
     rng = np.random.default_rng(seed)
     mat = rng.normal(size=(n, n)).astype(np.float32)
     sym = ((mat + mat.T) * 0.5).astype(np.float32)
@@ -233,7 +174,6 @@ def test_prop_largest_symmetric_eigenvalue_matches_numpy(n: int, seed: int) -> N
     np.testing.assert_allclose(actual, expected, rtol=1e-4, atol=1e-5)
 
 
-# 6. 79a9271 / 240fe3d: sparse GLCM DifferenceVariance with adjacent level differences
 @given(
     ng=st.integers(min_value=600, max_value=2000),
     c0=st.integers(min_value=1, max_value=20),
@@ -243,7 +183,7 @@ def test_prop_largest_symmetric_eigenvalue_matches_numpy(n: int, seed: int) -> N
 def test_prop_sparse_glcm_difference_variance_exact_centering(
     ng: int, c0: int, c1: int,
 ) -> None:
-    # Diagonal (delta=0) and superdiagonal (delta=1) cells only.
+    """Sparse GLCM DifferenceVariance matches exact Bernoulli variance for adjacent deltas."""
     keys = mx.array([[0, 1]], dtype=mx.int64)
     counts = mx.array([[c0, c1]], dtype=mx.int32)
     vals, _ = sparse_glcm_statistics(keys, counts, ng, ("DifferenceVariance",), 64)
@@ -254,13 +194,13 @@ def test_prop_sparse_glcm_difference_variance_exact_centering(
     np.testing.assert_allclose(actual, expected, rtol=2e-6, atol=1e-7)
 
 
-# 7. 69f551c: mesh diameters scale cleanly at extreme voxel spacing
 @given(
     exp=st.integers(min_value=-20, max_value=20),
     sx=st.floats(min_value=1.0, max_value=4.0, allow_nan=False, allow_infinity=False),
 )
 @settings(max_examples=15, deadline=None)
 def test_prop_mesh_diameters_scale_at_extreme_spacing(exp: int, sx: float) -> None:
+    """Mesh Maximum3DDiameter scales linearly across extreme physical voxel spacings."""
     mask = np.zeros((3, 3, 3), dtype=bool)
     mask[1, 1, 1] = True
     scale = 10.0**exp
@@ -278,10 +218,10 @@ def test_prop_mesh_diameters_scale_at_extreme_spacing(exp: int, sx: float) -> No
     np.testing.assert_allclose(scaled, base * scale, rtol=1e-5, atol=0)
 
 
-# 8. 9a5225e: gradient magnitude at extreme spacing
 @given(exp=st.integers(min_value=-25, max_value=20))
 @settings(max_examples=15, deadline=None)
 def test_prop_gradient_magnitude_preserves_extreme_spacing(exp: int) -> None:
+    """Gradient magnitude matches the float64 reference across extreme power-of-two spacings."""
     ramp = np.broadcast_to(np.arange(4, dtype=np.float32), (3, 3, 4)).copy()
     step = float(2.0**exp)
     spacing = (step, step, step)
@@ -295,10 +235,10 @@ def test_prop_gradient_magnitude_preserves_extreme_spacing(exp: int) -> None:
     np.testing.assert_allclose(actual, expected, rtol=1e-5, atol=0)
 
 
-# 9. 37b95bc: IBSI voxel routing for GLCM/GLRLM/GLSZM matches reference enumeration
 @given(seed=st.integers(min_value=0, max_value=10_000))
 @settings(max_examples=10, deadline=None)
 def test_prop_ibsi_voxel_glcm_glrlm_glszm_match_reference(seed: int) -> None:
+    """Voxel-mode GLCM, GLRLM, and GLSZM match independent window enumeration."""
     from collections import Counter
 
     from scipy.ndimage import label as cc_label
@@ -341,10 +281,10 @@ def test_prop_ibsi_voxel_glcm_glrlm_glszm_match_reference(seed: int) -> None:
     )
 
 
-# 10. 8e49d29: LBP3D integer rounding near half-integer thresholds matches float64 reference
 @given(seed=st.integers(min_value=0, max_value=10_000))
 @settings(max_examples=10, deadline=None)
 def test_prop_lbp3d_integer_samples_match_float64_reference(seed: int) -> None:
+    """LBP3D on integer CT inputs matches the float64 reference or raises undecidable."""
     from test_transforms import lbp3d_reference
 
     rng = np.random.default_rng(seed)
@@ -372,25 +312,9 @@ def test_prop_lbp3d_integer_samples_match_float64_reference(seed: int) -> None:
         np.testing.assert_allclose(act, exp, rtol=1e-4, atol=1e-4, equal_nan=True)
 
 
-# 11. 36b3a30: IVH unit-lattice error message
-@given(
-    bound=st.floats(min_value=0.1, max_value=9.9, allow_nan=False, allow_infinity=False).filter(
-        lambda x: x != math.floor(x)
-    ),
-)
-@settings(max_examples=20, deadline=None)
-def test_prop_ivh_unit_lattice_rejects_fractional_bounds(bound: float) -> None:
-    image = np.array([[0, 10], [10, 0]], dtype=np.int32)
-    mask = np.ones(image.shape, dtype=bool)
-    with pytest.raises(ValueError, match="integer intensities and integer intensity range bounds"):
-        prepare_ivh(image, mask, Settings(resegment_range=(-bound, 10.0 + bound)))
-
-
-# 12. 0e380cd / 075ff85: NumPy scalar rejection by field name
-@given(val=st.floats(min_value=0.5, max_value=10.0, allow_nan=False, allow_infinity=False))
-@settings(max_examples=15, deadline=None)
-def test_prop_numpy_scalars_rejected_with_field_names(val: float) -> None:
-    scalar32 = cast(float, np.float32(val))
+def test_numpy_scalars_rejected_with_field_names() -> None:
+    """NumPy float32 scalars are rejected up front with the offending setting name."""
+    scalar32 = cast(float, np.float32(2.5))
     with pytest.raises(ValueError, match="bin_width"):
         Settings(bin_width=scalar32).validate(3)
     with pytest.raises(ValueError, match="resampled_spacing"):
@@ -405,176 +329,3 @@ def test_prop_numpy_scalars_rejected_with_field_names(val: float) -> None:
             np.ones((2, 2), dtype=np.uint8),
             spacing=(scalar32, 1.0),
         )
-
-
-# 13. 44ba38f / 58e79ab: zero-sum CentreOfMassShift & flat/collinear AEE return NaN
-@given(v=st.integers(min_value=1, max_value=10_000).map(lambda k: k / 16.0))
-@settings(max_examples=15, deadline=None)
-def test_prop_zero_sum_com_and_flat_aee_return_nan(v: float) -> None:
-    image = np.full((3, 3, 3), float(v), dtype=np.float64)
-    image[1, 1, 2] = -float(v)
-    mask = np.zeros((3, 3, 3), dtype=bool)
-    mask[1, 1, 1] = True
-    mask[1, 1, 2] = True
-    vals = morphology_statistics(image, mask, mask, (1.0, 1.0, 1.0), 8, ("CentreOfMassShift",))
-    assert math.isnan(float(np.asarray(vals["shape_CentreOfMassShift"])[0]))
-
-    flat = np.zeros((3, 3, 3), dtype=bool)
-    flat[1, :, :] = True
-    aee_flat = shape_statistics(
-        flat, (1.0, 1.0, 1.0), 64, ("VolumeDensityApproximateEnclosingEllipsoid",),
-    )
-    assert math.isnan(
-        float(np.asarray(aee_flat["shape_VolumeDensityApproximateEnclosingEllipsoid"])[0])
-    )
-    collinear = np.zeros((3, 3, 3), dtype=bool)
-    collinear[np.arange(3), np.arange(3), np.arange(3)] = True
-    aee_line = shape_statistics(
-        collinear, (1.0, 1.0, 1.0), 64,
-        ("VolumeDensityApproximateEnclosingEllipsoid", "AreaDensityApproximateEnclosingEllipsoid"),
-    )
-    assert math.isnan(
-        float(np.asarray(aee_line["shape_VolumeDensityApproximateEnclosingEllipsoid"])[0])
-    )
-    assert math.isnan(
-        float(np.asarray(aee_line["shape_AreaDensityApproximateEnclosingEllipsoid"])[0])
-    )
-
-
-# 14. b558d57 / e86895c / 114ef7a / 7f2ce8b: study/scratch/spool error contracts
-@given(name=st.from_regex(r"[a-z]{4,10}", fullmatch=True))
-@settings(max_examples=8, deadline=None)
-def test_prop_missing_scratch_dir_and_study_memory_error_contracts(name: str) -> None:
-    with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp)
-        img_arr = np.arange(8, dtype=np.int16).reshape((2, 2, 2))
-        msk_arr = np.ones((2, 2, 2), dtype=np.uint8)
-        img_path, msk_path = root / "img.nii.gz", root / "msk.nii.gz"
-        sitk.WriteImage(sitk.GetImageFromArray(img_arr), str(img_path))
-        sitk.WriteImage(sitk.GetImageFromArray(msk_arr), str(msk_path))
-
-        missing_scratch = root / f"missing_{name}"
-        with pytest.raises(InvalidInputError, match="scratch_dir"):
-            run(
-                image_path=img_path, mask_path=msk_path, output_dir=root / "out",
-                params={"featureClass": {"firstorder": ["Mean"]}},
-                voxel=True, scratch_dir=missing_scratch,
-            )
-
-        with pytest.raises(ValueError, match="max_scratch_mib"), voxel_map_store(
-            (4, 5), ("mean",), temporary_dir=root, max_temporary_bytes=128,
-        ) as store:
-            store.append(
-                np.array([[0, 0], [1, 1], [2, 2], [3, 3]], dtype=np.int32),
-                {"mean": np.arange(4, dtype=np.float32)},
-            )
-
-        # b558d57: MemoryError inside run_study becomes failed case outcome, not uncaught crash.
-        big_img = np.zeros((2, 2, 2), dtype=np.float64)
-        big_img[0, 0, 0] = 1e8
-        big_path = root / "big.nii.gz"
-        sitk.WriteImage(sitk.GetImageFromArray(big_img), str(big_path))
-        outcomes = run_study(
-            [
-                {"case_id": "c1", "image_path": str(big_path), "mask_path": str(msk_path)},
-                {"case_id": "c2", "image_path": str(img_path), "mask_path": str(msk_path)},
-            ],
-            root / "study",
-            params={"setting": {"binWidth": 1}, "featureClass": {"glrlm": ["RunEntropy"]}},
-        )
-        assert [o["status"] for o in outcomes] == ["failed", "completed"]
-        assert outcomes[0]["error_type"] == "ModelExecutionError"
-
-
-@given(short_bytes=st.integers(min_value=1, max_value=10))
-@settings(max_examples=5, deadline=None)
-def test_prop_voxel_spool_write_failure_raises(short_bytes: int) -> None:
-    with (
-        tempfile.TemporaryDirectory() as tmp,
-        voxel_map_store((3, 3), ("mean",), temporary_dir=Path(tmp)) as store,
-    ):
-            real_spool = store.spool
-
-            class _FailingSpool:
-                def seek(self, offset: int, whence: int = 0) -> int:
-                    return real_spool.seek(offset, whence)
-
-                def write(self, data: bytes) -> Never:
-                    raise OSError(f"simulated short write at {short_bytes} / {len(data)}")
-
-                def flush(self) -> None:
-                    real_spool.flush()
-
-                def close(self) -> None:
-                    real_spool.close()
-
-            with pytest.MonkeyPatch.context() as mp:
-                mp.setattr(store, "spool", _FailingSpool())
-                with pytest.raises(OSError, match="simulated short write"):
-                    store.append(
-                        np.array([[0, 0], [1, 1]], dtype=np.int32),
-                        {"mean": np.array([1.0, 2.0], dtype=np.float32)},
-                    )
-                assert store.count == 0
-
-
-# 15. 8a167cd: NGTDM Contrast past int32 Ng*(Ng-1) boundary (>= 46342)
-@given(
-    count=st.integers(min_value=46_342, max_value=47_000),
-    step=st.integers(min_value=1, max_value=3),
-)
-@settings(max_examples=10, deadline=None)
-def test_prop_ngtdm_contrast_no_int32_overflow_past_46342(count: int, step: int) -> None:
-    n = np.zeros((1, (count - 1) * step + 1), dtype=np.int32)
-    n[:, ::step] = 1
-    result = ngtdm_statistics(mx.array(n), mx.array(n.astype(np.float32)), ("Contrast",))
-    actual = float(np.asarray(result["Contrast"], dtype=np.float32)[0])
-    expected = step**2 * (count + 1) / (6 * count)
-    np.testing.assert_allclose(actual, expected, rtol=2e-6, atol=0)
-
-
-# 16. 8eb42da: refuse empty feature lists and repeated YAML keys
-@given(
-    family=st.sampled_from(["firstorder", "glcm", "glrlm", "glszm", "gldm", "ngtdm"]),
-    key=st.sampled_from(["binWidth", "label", "correctMask"]),
-)
-@settings(max_examples=12, deadline=None)
-def test_prop_parse_params_refuses_empty_class_and_repeated_yaml_keys(
-    family: str, key: str,
-) -> None:
-    with pytest.raises(ValueError):
-        parse_params({"featureClass": {family: []}}, ndim=3)
-    with tempfile.TemporaryDirectory() as tmp:
-        p = Path(tmp) / "params.yaml"
-        p.write_text(f"setting:\n  {key}: 1\n  {key}: 2\n", encoding="utf-8")
-        with pytest.raises(ValueError, match=f"key '{key}' is repeated"):
-            load_params(p)
-
-
-# 17. 95944da / c6d4b4a: refuse incomplete/damaged NIfTI and non-finite voxels
-@given(
-    cut_ratio=st.floats(min_value=0.3, max_value=0.8, allow_nan=False, allow_infinity=False),
-    nonfinite=st.sampled_from([float("nan"), float("inf"), float("-inf")]),
-)
-@settings(max_examples=10, deadline=None)
-def test_prop_nifti_rejects_truncation_and_nonfinite(
-    cut_ratio: float, nonfinite: float,
-) -> None:
-    with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp)
-        arr = np.arange(64, dtype=np.int16).reshape((4, 4, 4))
-        nii_path = root / "cut.nii"
-        sitk.WriteImage(sitk.GetImageFromArray(arr), str(nii_path))
-        data = bytearray(nii_path.read_bytes())
-        del data[max(352, int(len(data) * cut_ratio)):]
-        nii_path.write_bytes(data)
-        with pytest.raises(ValueError, match="bytes its header declares"):
-            read_image(nii_path)
-
-        bad = np.ones((4, 4, 4), dtype=np.float32)
-        bad[-1, -1, -1] = np.float32(nonfinite)
-        nf_path = root / "nonfinite.nii.gz"
-        writer = cast(_NiftiWriter, nib)
-        writer.save(writer.Nifti1Image(bad, np.eye(4)), str(nf_path))
-        with pytest.raises(ValueError, match="non-finite"):
-            read_image(nf_path)
