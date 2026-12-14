@@ -4,12 +4,12 @@
 
 Extract radiomics features and voxel maps on the Apple Silicon GPU with native MLX.
 
-[![PyPI](https://img.shields.io/pypi/v/mlxradiomics?color=555555)](https://pypi.org/project/mlxradiomics/)
-[![Python](https://img.shields.io/pypi/pyversions/mlxradiomics?color=555555)](https://pypi.org/project/mlxradiomics/)
+[![PyPI](https://img.shields.io/pypi/v/mlxradiomics)](https://pypi.org/project/mlxradiomics/)
+[![Python](https://img.shields.io/pypi/pyversions/mlxradiomics)](https://pypi.org/project/mlxradiomics/)
 [![Downloads](https://raw.githubusercontent.com/MedMLX/.github/badges/mlx-radiomics.svg)](https://github.com/MedMLX/.github/blob/badges/README.md)
-[![License](https://img.shields.io/badge/License-Apache_2.0-555555)](https://github.com/MedMLX/mlx-radiomics/blob/main/LICENSE)
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue)](https://github.com/MedMLX/mlx-radiomics/blob/main/LICENSE)
 [![Apple Silicon](https://img.shields.io/badge/Apple_Silicon-MLX-black?logo=apple)](https://github.com/ml-explore/mlx)
-[![MedMLX](https://img.shields.io/badge/MedMLX-runtime-A51C30)](https://github.com/MedMLX/medmlx)
+[![MedMLX](https://img.shields.io/badge/MedMLX-A51C30)](https://github.com/MedMLX/medmlx)
 
 [Model guide](https://medmlx.org/models/mlxradiomics/) · [Getting started](https://github.com/MedMLX/mlx-radiomics/blob/main/docs/guide/getting-started.md) · [Python API](https://github.com/MedMLX/mlx-radiomics/blob/main/docs/guide/python-api.md) · [Feature catalog](https://github.com/MedMLX/mlx-radiomics/blob/main/docs/guide/features.md) · [Preprint](https://www.medrxiv.org/content/10.64898/2026.11.08.26367560v1)
 
