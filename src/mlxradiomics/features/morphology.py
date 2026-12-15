@@ -21,6 +21,7 @@ from math import frexp, isfinite, prod
 from typing import cast
 
 import numpy as np
+from medmlx_core.compensated import TWO_SUM_ADD_METAL_HEADER
 from numpy.typing import NDArray
 
 from mlxradiomics.features.geometry.arithmetic import scale_pow2
@@ -294,15 +295,7 @@ def _pair_kernel(scaled: bool, lookup: bool, linear: bool) -> MetalKernel:
         name=f"mlxradiomics_spatial_pairs_{mode}",
         input_names=["coords", "values", "metric", "params"],
         output_names=["sums"],
-        header="""
-            #pragma clang fp contract(off)
-            #pragma clang fp reassociate(off)
-            inline void two_sum_add(thread float &s, thread float &c, float x) {
-                float t = s + x;
-                float v = t - s;
-                c += (s - (t - v)) + (x - v);
-                s = t;
-            }
+        header=TWO_SUM_ADD_METAL_HEADER + """
             inline void add_weight(thread float &s, thread float &c, float x) {
                 // Lookup weights lie between 1/(sqrt(3)*2^31) and 2^63. A row has
                 // at most 2^20 terms, so neither the sum overflows nor a nonzero

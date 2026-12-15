@@ -17,6 +17,7 @@ from math import floor, frexp, ldexp, pi, prod
 from typing import Literal, cast
 
 import numpy as np
+from medmlx_core.compensated import TWO_SUM_ADD_METAL_HEADER
 from numpy.typing import NDArray
 
 from mlxradiomics.contracts.types import HostArray
@@ -119,16 +120,7 @@ def _sphere_kernel(mode: _SphereSum = "compensated") -> MetalKernel:
         input_names=["high", *(["low"] if mode == "compensated" else []),
                      "centers", "rows", "params"],
         output_names=["means"],
-        header="""
-            #pragma clang fp contract(off)
-            #pragma clang fp reassociate(off)
-            inline void two_sum_add(thread float &s, thread float &c, float x) {
-                float t = s + x;
-                float v = t - s;
-                c += (s - (t - v)) + (x - v);
-                s = t;
-            }
-        """,
+        header=TWO_SUM_ADD_METAL_HEADER,
         source="""
             uint t = thread_position_in_grid.x;
             uint count = params[0];
