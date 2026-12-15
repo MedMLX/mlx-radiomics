@@ -12,6 +12,7 @@ import os
 from collections.abc import Mapping
 from pathlib import Path
 
+from medmlx_core.declarations import ModelDeclaration
 from medmlx_core.errors import InvalidInputError
 from medmlx_core.outputs import Artifact, artifact
 from medmlx_core.outputs import RunResult as _RunResult
@@ -30,7 +31,7 @@ from mlxradiomics.workflows.reporting import publish_report
 
 # Registered through the ``medmlx.models`` entry point in pyproject.toml; MedMLX
 # calls ``run`` with an image path, mask path and output directory.
-MODEL = {
+MODEL: ModelDeclaration = {
     "id": "mlxradiomics",
     "requires_weights": False,
     "label": "Radiomics feature extraction on Metal",
