@@ -4,19 +4,18 @@
 
 ## 1.4.0
 
-Adds lazy voxel-map extraction, fixes wavelet and Laws filter windows, and returns NaN for first-order ratios with a zero denominator.
+Adds lazy voxel-map extraction, fixes wavelet and Laws features on cropped regions, and returns NaN for first-order ratios with a zero denominator.
 
 ### Highlights
 - **Read voxel maps one at a time.** `extract_lazy` and `extract_lazy_files` extract the features once and build each float32 map when it is read. Reading 24 maps of a chest CT peaked at 0.9 GB instead of 3.2 GB on an M5 Max.
 - **One loaded extractor for a cohort.** `load_model` serves every case of a MedMLX cohort in one worker, with features identical to one-shot `run`.
-- **Voxel-map texture extraction reuses work across voxels.** Local histograms and GLCM pair sums are shared between neighboring voxels.
 
 ### Fixes
-- **Wavelet and Laws filters handle windowed extraction correctly.** Wavelet slice bounds and the Laws window are fixed.
+- **Wavelet and Laws features on a cropped region.** Wavelet extraction failed when a crop window had an open-ended bound, and Laws filters ignored the window.
 
 ### Upgrade notes
 - **First-order ratios with a zero denominator now return NaN instead of infinity.** This affects `firstorder_CoefficientOfVariation` and `firstorder_QuartileCoefficientOfDispersion`, for example on an ROI with mean 0. Check for NaN where you tested for infinity.
-- Requires [`medmlx-core` 0.3.8](https://github.com/MedMLX/medmlx/releases/tag/core-v0.3.8). MLX is now allowed up to 0.33 (exclusive). SimpleITK is now allowed up to 3 (exclusive).
+- Requires [`medmlx-core` 0.3.8](https://github.com/MedMLX/medmlx/releases/tag/core-v0.3.8). Works with any MLX 0.32 release from 0.32.5 and any SimpleITK 2 release from 2.5.6, instead of only those exact versions.
 
 ## 1.3.0
 
