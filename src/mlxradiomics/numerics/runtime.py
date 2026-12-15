@@ -7,13 +7,16 @@ from typing import TYPE_CHECKING, cast
 
 import numpy as np
 from medmlx_core import MissingDependencyError, import_mlx
-from medmlx_core.typing import MlxRuntime
+from medmlx_core.runtime import evaluate
+from medmlx_core.typing import ArrayTree
 from numpy.typing import NDArray
 
 from mlxradiomics.contracts.types import MapDtype
 
 if TYPE_CHECKING:
     import mlx.core as mx
+
+    def evaluate_async(*args: ArrayTree) -> None: ...
 else:
     if system() != "Darwin" or machine() != "arm64":
         raise MissingDependencyError(
@@ -21,6 +24,7 @@ else:
             hint="Run on Apple Silicon; host preprocessing needs no Metal.",
         )
     mx = import_mlx()
+    evaluate_async = mx.async_eval
 
 
 __all__ = [
@@ -36,8 +40,6 @@ __all__ = [
 
 # MLX accepts NumPy bool arrays; its DLPack constructor annotation omits them.
 array_from_bool = cast(Callable[[NDArray[np.bool_]], mx.array], mx.array)
-evaluate = cast(MlxRuntime, mx).eval
-evaluate_async = cast(MlxRuntime, mx).async_eval
 
 
 def trim_cache() -> None:

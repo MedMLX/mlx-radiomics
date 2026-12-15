@@ -474,6 +474,19 @@ def test_laws_energy_is_the_absolute_response_mean_window() -> None:
     np.testing.assert_allclose(actual, expected, rtol=1e-5, atol=1e-6)
 
 
+def test_laws_response_window_matches_full_response() -> None:
+    image = np.random.default_rng(19).normal(size=(7, 8, 9)).astype(np.float64)
+    window = (slice(None), slice(2, 6), slice(1, 8))
+    options = TransformSettings(
+        image_types=(ImageType.LAWS,),
+        laws=LawsSettings(kernel="E5L5", padding=FilterPadding.NEAREST),
+    )
+    [(full_name, full)] = _production(image, options)
+    [(win_name, windowed)] = _production(image, options, window=window)
+    assert full_name == win_name == "laws-E5L5-nearest"
+    np.testing.assert_array_equal(windowed, full[window])
+
+
 @pytest.mark.parametrize("padding", list(FilterPadding))
 def test_pooled_3d_laws_energy_window_uses_original_boundaries(padding: FilterPadding) -> None:
     image = np.random.default_rng(24).normal(size=(8, 10, 11))

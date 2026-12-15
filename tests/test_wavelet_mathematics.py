@@ -56,3 +56,25 @@ def test_multilevel_wavelet_matches_stationary_transform(wavelet: str, start: in
     assert set(actual) == set(targets)
     for name, values in targets.items():
         np.testing.assert_allclose(actual[name], values, rtol=1e-4, atol=1e-4, err_msg=name)
+
+
+def test_wavelet_window_accepts_open_slices() -> None:
+    image = np.arange(5 * 6 * 8, dtype=np.float32).reshape(5, 6, 8)
+    options = TransformSettings(
+        image_types=(ImageType.WAVELET,), wavelet=WaveletSettings(name="haar", level=1)
+    )
+    window = (slice(None), slice(1, 5), slice(None))
+    with mx.stream(mx.gpu):
+        full = {
+            item.name: np.asarray(item.image, dtype=np.float32)[window]
+            for item in feature_images(mx.array(image), (1.0, 1.0, 1.0), options, force2d_axis=0)
+        }
+        windowed = {
+            item.name: np.asarray(item.image, dtype=np.float32)
+            for item in feature_images(
+                mx.array(image), (1.0, 1.0, 1.0), options, force2d_axis=0, window=window,
+            )
+        }
+    assert set(windowed) == set(full)
+    for name in full:
+        np.testing.assert_array_equal(windowed[name], full[name])

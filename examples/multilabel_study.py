@@ -35,7 +35,7 @@ def main() -> None:
         params={"featureClass": {"firstorder": ["Mean"], "glcm": ["Contrast"]}},
         overwrite=True,
     )
-    print(json.dumps(outcomes, indent=2))
+    print(json.dumps(outcomes, indent=2, allow_nan=False))
     if any(outcome["status"] == "failed" for outcome in outcomes):
         raise SystemExit(1)
 

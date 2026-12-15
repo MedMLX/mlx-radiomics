@@ -13,6 +13,7 @@ from functools import lru_cache
 from typing import cast
 
 import numpy as np
+from medmlx_core.compensated import DOUBLE_FLOAT_METAL_HEADER
 from numpy.typing import NDArray
 
 from mlxradiomics.numerics.protocols import MetalKernel
@@ -20,21 +21,17 @@ from mlxradiomics.numerics.runtime import mx
 
 # Float-float ("double-single") arithmetic: a value is hi + lo, where lo holds the rounding
 # error of hi, built from error-free sum and fused-multiply-add products.
-PAIR_HEADER = """
+PAIR_HEADER = DOUBLE_FLOAT_METAL_HEADER + """
 struct Pair { float hi; float lo; };
 Pair add(Pair a, Pair b) {
-    float sum = a.hi + b.hi, v = sum - a.hi;
-    float error = (a.hi - (sum - v)) + (b.hi - v) + a.lo + b.lo;
-    float hi = sum + error;
-    return {hi, error - (hi - sum)};
+    float2 sum = ds_add(float2(a.hi, a.lo), float2(b.hi, b.lo));
+    return {sum.x, sum.y};
 }
 Pair negate(Pair a) { return {-a.hi, -a.lo}; }
 Pair subtract(Pair a, Pair b) { return add(a, negate(b)); }
 Pair multiply(Pair a, Pair b) {
-    float value = a.hi * b.hi;
-    float error = fma(a.hi, b.hi, -value) + a.hi * b.lo + a.lo * b.hi;
-    float hi = value + error;
-    return {hi, error - (hi - value)};
+    float2 product = ds_mul(float2(a.hi, a.lo), float2(b.hi, b.lo));
+    return {product.x, product.y};
 }
 bool less(Pair a, Pair b) {
     // Equal high parts leave only the residual ordering.

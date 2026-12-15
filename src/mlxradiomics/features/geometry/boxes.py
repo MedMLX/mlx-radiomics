@@ -29,7 +29,7 @@ def _row_dots(left: NDArray[np.float64], right: NDArray[np.float64]) -> NDArray[
     return total + left[..., 2] * right[..., 2]
 
 
-def _ombb_candidate_axes(
+def ombb_candidate_axes(
     points: NDArray[np.float64],
     simplices: NDArray[np.int64],
 ) -> NDArray[np.float64]:
@@ -152,7 +152,7 @@ def ombb_measures(
     family.
     """
     points = mx.array(host, dtype=mx.float32)
-    host_axes = _ombb_candidate_axes(host, hull_vertex_simplices(hull))
+    host_axes = ombb_candidate_axes(host, hull_vertex_simplices(hull))
     axes = mx.array(host_axes, dtype=mx.float32)
     vertices = points.shape[0]
     block = max(1, min(256, _OMBB_BLOCK_ELEMENTS // max(1, 3 * vertices)))

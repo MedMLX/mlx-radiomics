@@ -10,10 +10,6 @@ supported-markers = [
 required-markers = [
     "platform_machine == 'arm64' and sys_platform == 'darwin'",
 ]
-conflicts = [[
-    { package = "mlxradiomics", extra = "lbp" },
-    { package = "mlxradiomics", group = "dev" },
-]]
 
 [[package]]
 name = "anyio"
@@ -262,17 +258,18 @@ wheels = [
 
 [[package]]
 name = "medmlx-core"
-version = "0.3.0"
+version = "0.3.7"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "httpx" },
     { name = "huggingface-hub" },
     { name = "mlx" },
     { name = "numpy" },
+    { name = "packaging" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/4e/29/4c02d66a8858925c73503243c96d65a2947c9c296f1cd42d7e334e85382c/medmlx_core-0.3.0.tar.gz", hash = "sha256:e59141ec52ad029df863440d6271332179c84559b530008315521937809a4ada", size = 73773, upload-time = "2026-11-14T20:05:23.083Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/df/6a/a03ca2efe5fb6ee30f69a4fbc0d48ba4451e98be826155cc61341217fef7/medmlx_core-0.3.7.tar.gz", hash = "sha256:4abfd7d630e7ac1181c9bb83faa854ce5b9447b690c774dd9f359eed822f8ae3", size = 179725, upload-time = "2026-12-15T03:25:04.189Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/5f/0f/d1cdd31b9c35c03b7b417fc23b6e74eac82b33972d9f854d1cb1dae06707/medmlx_core-0.3.0-py3-none-any.whl", hash = "sha256:4d971634ead3b53a39222cf64b8e019148dfd48bc2f99422640f35d9a875a2a5", size = 90976, upload-time = "2026-11-14T20:05:22.039Z" },
+    { url = "https://files.pythonhosted.org/packages/13/ed/5a1ea59a24e2ce883cd043a1b0f55406d79f524c34e73ac653be2b8628b4/medmlx_core-0.3.7-py3-none-any.whl", hash = "sha256:80a3752046c70bb2093f7325d580d45d65c6ff49d571d508aa69c8e14d24119e", size = 207628, upload-time = "2026-12-15T03:25:03.161Z" },
 ]
 
 [[package]]
@@ -315,14 +312,13 @@ dependencies = [
     { name = "nibabel" },
     { name = "numpy" },
     { name = "pyyaml" },
-    { name = "scipy", version = "1.16.3", source = { registry = "https://pypi.org/simple" }, marker = "extra == 'group-12-mlxradiomics-dev'" },
-    { name = "scipy", version = "1.18.1", source = { registry = "https://pypi.org/simple" }, marker = "extra == 'extra-12-mlxradiomics-lbp' or extra != 'group-12-mlxradiomics-dev'" },
+    { name = "scipy" },
     { name = "simpleitk" },
 ]
 
 [package.optional-dependencies]
 lbp = [
-    { name = "scipy", version = "1.18.1", source = { registry = "https://pypi.org/simple" } },
+    { name = "scipy" },
     { name = "trimesh" },
 ]
 viz = [
@@ -338,7 +334,6 @@ dev = [
     { name = "pywavelets" },
     { name = "ruff" },
     { name = "scikit-image" },
-    { name = "scipy", version = "1.16.3", source = { registry = "https://pypi.org/simple" } },
     { name = "trimesh" },
 ]
 
@@ -346,13 +341,13 @@ dev = [
 requires-dist = [
     { name = "isal", specifier = ">=1.9.1,<2" },
     { name = "matplotlib", marker = "extra == 'viz'", specifier = ">=3.10,<4" },
-    { name = "medmlx-core", specifier = ">=0.3,<0.4" },
+    { name = "medmlx-core", specifier = ">=0.3.7,<0.4" },
     { name = "mlx", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'", specifier = "==0.32.5" },
     { name = "nibabel", specifier = ">=5.3,<6" },
     { name = "numpy", specifier = ">=2.0,<3" },
     { name = "pyyaml", specifier = ">=6,<7" },
     { name = "scipy", specifier = ">=1.16.3,<2" },
-    { name = "scipy", marker = "extra == 'lbp'", specifier = "==1.18.1" },
+    { name = "scipy", marker = "extra == 'lbp'", specifier = ">=1.16.3,<2" },
     { name = "simpleitk", specifier = "==2.5.6" },
     { name = "trimesh", marker = "extra == 'lbp'", specifier = "==4.9.0" },
 ]
@@ -367,7 +362,6 @@ dev = [
     { name = "pywavelets", specifier = "==1.10.0" },
     { name = "ruff", specifier = "==0.15.21" },
     { name = "scikit-image", specifier = "==0.26.0" },
-    { name = "scipy", specifier = "==1.16.3" },
     { name = "trimesh", specifier = "==4.9.0" },
 ]
 
@@ -540,7 +534,7 @@ dependencies = [
     { name = "numpy" },
     { name = "packaging" },
     { name = "pillow" },
-    { name = "scipy", version = "1.16.3", source = { registry = "https://pypi.org/simple" } },
+    { name = "scipy" },
     { name = "tifffile" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/a1/b4/2528bb43c67d48053a7a649a9666432dc307d66ba02e3a6d5c40f46655df/scikit_image-0.26.0.tar.gz", hash = "sha256:f5f970ab04efad85c24714321fcc91613fcb64ef2a892a13167df2f3e59199fa", size = 22729739, upload-time = "2025-12-20T17:12:21.824Z" }
@@ -551,31 +545,10 @@ wheels = [
 
 [[package]]
 name = "scipy"
-version = "1.16.3"
-source = { registry = "https://pypi.org/simple" }
-resolution-markers = [
-    "platform_machine == 'arm64' and sys_platform == 'darwin'",
-]
-dependencies = [
-    { name = "numpy", marker = "extra == 'group-12-mlxradiomics-dev'" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/0a/ca/d8ace4f98322d01abcd52d381134344bf7b431eba7ed8b42bdea5a3c2ac9/scipy-1.16.3.tar.gz", hash = "sha256:01e87659402762f43bd2fee13370553a17ada367d42e7487800bf2916535aecb", size = 30597883, upload-time = "2025-10-28T17:38:54.068Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/44/13/7e63cfba8a7452eb756306aa2fd9b37a29a323b672b964b4fdeded9a3f21/scipy-1.16.3-cp313-cp313-macosx_12_0_arm64.whl", hash = "sha256:16b8bc35a4cc24db80a0ec836a9286d0e31b2503cb2fd7ff7fb0e0374a97081d", size = 28874306, upload-time = "2025-10-28T17:33:36.516Z" },
-    { url = "https://files.pythonhosted.org/packages/15/65/3a9400efd0228a176e6ec3454b1fa998fbbb5a8defa1672c3f65706987db/scipy-1.16.3-cp313-cp313-macosx_14_0_arm64.whl", hash = "sha256:5803c5fadd29de0cf27fa08ccbfe7a9e5d741bf63e4ab1085437266f12460ff9", size = 20865371, upload-time = "2025-10-28T17:33:42.094Z" },
-    { url = "https://files.pythonhosted.org/packages/25/06/ca9fd1f3a4589cbd825b1447e5db3a8ebb969c1eaf22c8579bd286f51b6d/scipy-1.16.3-cp313-cp313t-macosx_12_0_arm64.whl", hash = "sha256:8d09d72dc92742988b0e7750bddb8060b0c7079606c0d24a8cc8e9c9c11f9079", size = 29400081, upload-time = "2025-10-28T17:34:39.087Z" },
-    { url = "https://files.pythonhosted.org/packages/6a/56/933e68210d92657d93fb0e381683bc0e53a965048d7358ff5fbf9e6a1b17/scipy-1.16.3-cp313-cp313t-macosx_14_0_arm64.whl", hash = "sha256:03192a35e661470197556de24e7cb1330d84b35b94ead65c46ad6f16f6b28f2a", size = 21391244, upload-time = "2025-10-28T17:34:45.234Z" },
-]
-
-[[package]]
-name = "scipy"
 version = "1.18.1"
 source = { registry = "https://pypi.org/simple" }
-resolution-markers = [
-    "platform_machine == 'arm64' and sys_platform == 'darwin'",
-]
 dependencies = [
-    { name = "numpy", marker = "extra == 'extra-12-mlxradiomics-lbp' or extra != 'group-12-mlxradiomics-dev'" },
+    { name = "numpy" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/7e/74/66de6258867beb2ef08f35f9f2ac017a52cacd5081714d239ff1a442d458/scipy-1.18.1.tar.gz", hash = "sha256:52c4b7422442aba924d03ad4019852b08a92e64ea187b933135687bfe2747307", size = 30781235, upload-time = "2026-08-21T23:28:50.599Z" }
 wheels = [

@@ -5,6 +5,8 @@ from functools import lru_cache
 from math import frexp, isfinite, ldexp
 from typing import cast
 
+from medmlx_core.compensated import DOUBLE_FLOAT_METAL_HEADER
+
 from mlxradiomics.numerics.runtime import evaluate, mx
 
 
@@ -108,27 +110,7 @@ def scaled_ratio(
 # rotations retains about 48 significant bits on Metal.
 # Keep the error-free transforms in registers. MLX's safe Metal math mode and
 # the two pragmas below preserve the individual rounded products and sums.
-DS_HEADER = r"""
-#include <metal_stdlib>
-#pragma clang fp contract(off)
-#pragma clang fp reassociate(off)
-inline float2 ds_add(float2 a, float2 b) {
-    float s = a.x + b.x;
-    float v = s - a.x;
-    float e = (a.x - (s - v)) + (b.x - v);
-    float t = e + (a.y + b.y);
-    float h = s + t;
-    return float2(h, t - (h - s));
-}
-inline float2 ds_neg(float2 a) { return float2(-a.x, -a.y); }
-inline float2 ds_sub(float2 a, float2 b) { return ds_add(a, ds_neg(b)); }
-inline float2 ds_mul(float2 a, float2 b) {
-    float p = a.x * b.x;
-    float e = fma(a.x, b.x, -p);
-    e += a.x * b.y + a.y * b.x;
-    e += a.y * b.y;
-    return ds_add(float2(p, 0), float2(e, 0));
-}
+DS_HEADER = DOUBLE_FLOAT_METAL_HEADER + r"""
 inline float2 ds_div(float2 a, float b) {
     float q = a.x / b;
     float2 r = ds_sub(a, ds_mul(float2(q, 0), float2(b, 0)));

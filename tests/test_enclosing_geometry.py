@@ -18,7 +18,7 @@ from skimage.measure import marching_cubes
 from trimesh.convex import convex_hull
 
 from mlxradiomics.features.geometry.boxes import (
-    _ombb_candidate_axes,  # pyright: ignore[reportPrivateUsage]
+    ombb_candidate_axes,
     oriented_bounding_box_measures,
 )
 from mlxradiomics.features.geometry.ellipsoids import minimum_volume_ellipsoid_axes
@@ -440,6 +440,6 @@ def test_ombb_candidates_match_one_pass_per_face_bit_for_bit(kind: str) -> None:
     points = cloud[hull.vertices] - cloud[hull.vertices].mean(axis=0)
     simplices = hull_vertex_simplices(hull)
     expected = _per_face_candidate_axes(points, simplices)
-    actual = _ombb_candidate_axes(points, simplices)
+    actual = ombb_candidate_axes(points, simplices)
     assert actual.shape == expected.shape
     assert np.array_equal(actual.view(np.int64), expected.view(np.int64))

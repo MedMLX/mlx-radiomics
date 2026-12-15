@@ -61,15 +61,14 @@ def _periodic_filter(
     """Convolve periodically along ``axis`` with taps ``dilation`` voxels apart.
 
     This is the stationary (a trous) wavelet convolution, with the same phase as
-    PyWavelets ``swtn`` with ``norm=False``. Each tap is evaluated before the next
-    is gathered, so only one shifted copy is resident instead of one per tap.
+    PyWavelets ``swtn`` with ``norm=False``. Callers evaluate each decomposition
+    level together rather than synchronizing after every tap.
     """
     positions = mx.arange(image.shape[axis], dtype=mx.int32)
     result = mx.zeros_like(image)
     for k, coefficient in enumerate(coefficients):
         indexes = (positions + (len(coefficients) // 2 - k) * dilation) % image.shape[axis]
         result = result + mx.take(image, indexes, axis=axis) * coefficient
-        evaluate(result)
     return result
 
 
@@ -430,11 +429,11 @@ def _wavelets(
         source: list[slice] = []
         output: list[slice] = []
         for axis, (part, size) in enumerate(zip(window, image.shape, strict=True)):
-            start, stop = cast(int, part.start), cast(int, part.stop)
+            start, stop, step = part.indices(size)
             if axis not in axes:
                 source.append(part)
-                output.append(slice(0, stop - start))
-            elif start >= reach and stop + reach <= size:
+                output.append(slice(0, len(range(start, stop, step))))
+            elif step == 1 and start >= reach and stop + reach <= size:
                 source.append(slice(start - reach, stop + reach))
                 output.append(slice(reach, reach + stop - start))
             else:
@@ -675,7 +674,7 @@ def _feature_images(
             if options.laws.energy_distance is None:
                 values = laws_response(
                     image, options.laws.kernel, options.laws.padding, options.laws.constant,
-                    options.laws.pooling,
+                    options.laws.pooling, window=window,
                 )
             else:
                 values = laws_energy_response(

@@ -151,39 +151,89 @@ def valid_cells(
 
 
 @lru_cache(maxsize=64)
-def _ngtdm_reduction_kernel(width: int, ng: int, chunks: int, threads: int) -> MetalKernel:
-    """Reduce one row/level/tile per group, without floating-point atomics."""
+def _ngtdm_reduction_kernel(width: int, ng: int, chunks: int) -> MetalKernel:
+    """Compile the NGTDM per-row/level/tile count and difference-sum kernel.
+
+    Uses four adjacent inputs per lane and ``simd_sum`` within each SIMD group and
+    threadgroup, matching MLX's ``row_reduce_looped`` float32 addition order when
+    ``chunks == 1`` while avoiding floating-point atomics across rows or tiles.
+    """
     tile = (width + chunks - 1) // chunks
     return cast(MetalKernel, mx.fast.metal_kernel(
         name="mlxradiomics_ngtdm_levels",
         input_names=["bins", "eligible", "difference"], output_names=["counts", "sums"],
         source=f"""
         uint lane = thread_position_in_threadgroup.x;
-        uint chunk = threadgroup_position_in_grid.x % {chunks};
-        uint level = threadgroup_position_in_grid.x / {chunks} + 1;
+        uint group_x = threadgroup_position_in_grid.x;
+        uint chunk = group_x % {chunks};
+        uint level = group_x / {chunks} + 1;
         uint row = threadgroup_position_in_grid.y;
-        uint count = 0; float total = 0;
-        for (size_t p = size_t(chunk) * {tile} + lane;
-             p < min(size_t(chunk + 1) * {tile}, size_t({width})); p += {threads}) {{
-            size_t index = size_t(row) * {width} + p;
-            if (eligible[index] && bins[index] == int(level)) {{
-                ++count; total += difference[index];
+        uint threads = threads_per_threadgroup.x;
+        size_t row_base = size_t(row) * {width};
+        size_t start = size_t(chunk) * {tile};
+        size_t stop = min(start + {tile}, size_t({width}));
+        size_t span = stop > start ? stop - start : 0;
+        int count = 0;
+        float total = 0.0f;
+        size_t blocks = span / (size_t(threads) * 4);
+        for (size_t block = 0; block < blocks; ++block) {{
+            size_t base = row_base + start + block * size_t(threads) * 4 + size_t(lane) * 4;
+            for (uint i = 0; i < 4; ++i) {{
+                size_t index = base + i;
+                bool selected = eligible[index] && bins[index] == int(level);
+                count += int(selected);
+                total = (selected ? difference[index] : 0.0f) + total;
             }}
         }}
-        threadgroup uint nc[{threads}];
-        threadgroup float sc[{threads}];
-        nc[lane] = count; sc[lane] = total;
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-        for (uint step = {threads // 2}; step > 0; step /= 2) {{
-            if (lane < step) {{ nc[lane] += nc[lane + step]; sc[lane] += sc[lane + step]; }}
+        size_t tail = start + blocks * size_t(threads) * 4 + size_t(lane) * 4;
+        for (uint i = 0; i < 4 && tail + i < stop; ++i) {{
+            size_t index = row_base + tail + i;
+            bool selected = eligible[index] && bins[index] == int(level);
+            count += int(selected);
+            total = (selected ? difference[index] : 0.0f) + total;
+        }}
+        total = simd_sum(0.0f + total);
+        count = simd_sum(count);
+        threadgroup float partial_s[32];
+        threadgroup int partial_n[32];
+        uint simd = lane / 32, within = lane % 32;
+        if (threads > 32) {{
+            if (within == 0) {{ partial_s[simd] = total; partial_n[simd] = count; }}
             threadgroup_barrier(mem_flags::mem_threadgroup);
+            total = simd_sum(lane < threads / 32 ? partial_s[lane] : 0.0f);
+            count = simd_sum(lane < threads / 32 ? partial_n[lane] : 0);
         }}
         if (lane == 0) {{
-            size_t out = (size_t(row) * {ng} + level - 1) * {chunks} + chunk;
-            counts[out] = nc[0]; sums[out] = sc[0];
+            size_t out = (size_t(row) * {ng} + size_t(level) - 1) * {chunks} + size_t(chunk);
+            counts[out] = count;
+            sums[out] = total;
         }}
         """,
     ))
+
+
+def _ngtdm_threads(span: int) -> int:
+    if span <= 512:
+        return 32
+    if span <= 1024:
+        return 128
+    return min(1024, ((span + 3) // 4 + 31) // 32 * 32)
+
+
+def _run_ngtdm_reduction(
+    bins: mx.array, eligible: mx.array, difference: mx.array, ng: int, chunks: int,
+) -> tuple[mx.array, mx.array]:
+    batch, width = bins.shape
+    tile = (width + chunks - 1) // chunks
+    threads = _ngtdm_threads(tile)
+    counts, sums = _ngtdm_reduction_kernel(width, ng, chunks)(
+        inputs=[bins, eligible, difference],
+        grid=(ng * chunks * threads, batch, 1),
+        threadgroup=(threads, 1, 1),
+        output_shapes=[(batch, ng, chunks)] * 2,
+        output_dtypes=[mx.int32, mx.float32],
+    )
+    return counts, sums
 
 
 def ngtdm_level_reductions(
@@ -200,61 +250,10 @@ def ngtdm_level_reductions(
     if batch == 0 or width == 0:
         return mx.zeros((batch, ng), dtype=mx.int64), mx.zeros((batch, ng), dtype=mx.float32)
     chunks = max(1, min((width + 2047) // 2048, width // ng))
-    threads = min(256, 1 << (width - 1).bit_length())
-    counts, sums = _ngtdm_reduction_kernel(width, ng, chunks, threads)(
-        inputs=[bins, eligible, difference], grid=(ng * chunks * threads, batch, 1),
-        threadgroup=(threads, 1, 1), output_shapes=[(batch, ng, chunks)] * 2,
-        output_dtypes=[mx.uint32, mx.float32],
-    )
+    counts, sums = _run_ngtdm_reduction(bins, eligible, difference, ng, chunks)
+    if chunks == 1:
+        return counts[:, :, 0].astype(mx.int64), sums[:, :, 0]
     return mx.sum(counts.astype(mx.int64), axis=2), mx.sum(sums, axis=2)
-
-
-@lru_cache(maxsize=64)
-def _roi_neighborhood_totals_kernel(width: int) -> MetalKernel:
-    """Compile the NGTDM per-level count and difference-sum kernel.
-
-    It matches MLX's ``row_reduce_looped`` float32 sum: four adjacent inputs
-    per lane, increasing blocks, ``simd_sum``, then a ``simd_sum`` of SIMD totals.
-    """
-    return cast(MetalKernel, mx.fast.metal_kernel(
-        name="mlxradiomics_roi_ngtdm_totals",
-        input_names=["bins", "eligible", "difference"], output_names=["n", "s"],
-        source=f"""
-            uint lane = thread_position_in_threadgroup.x;
-            uint level = threadgroup_position_in_grid.x + 1;
-            uint threads = threads_per_threadgroup.x;
-            int count = 0;
-            float total = 0.0f;
-            for (uint block = 0; block < {width} / (threads * 4); ++block) {{
-                uint base = block * threads * 4 + lane * 4;
-                for (uint i = 0; i < 4; ++i) {{
-                    uint index = base + i;
-                    bool selected = eligible[index] && bins[index] == int(level);
-                    count += int(selected);
-                    total = (selected ? difference[index] : 0.0f) + total;
-                }}
-            }}
-            uint tail = ({width} / (threads * 4)) * threads * 4 + lane * 4;
-            for (uint i = 0; i < 4 && tail + i < {width}; ++i) {{
-                uint index = tail + i;
-                bool selected = eligible[index] && bins[index] == int(level);
-                count += int(selected);
-                total = (selected ? difference[index] : 0.0f) + total;
-            }}
-            total = simd_sum(0.0f + total);
-            count = simd_sum(count);
-            threadgroup float partial_s[32];
-            threadgroup int partial_n[32];
-            uint simd = lane / 32, within = lane % 32;
-            if (threads > 32) {{
-                if (within == 0) {{ partial_s[simd] = total; partial_n[simd] = count; }}
-                threadgroup_barrier(mem_flags::mem_threadgroup);
-                total = simd_sum(lane < threads / 32 ? partial_s[lane] : 0.0f);
-                count = simd_sum(lane < threads / 32 ? partial_n[lane] : 0);
-            }}
-            if (lane == 0) {{ n[level - 1] = count; s[level - 1] = total; }}
-        """,
-    ))
 
 
 def neighborhood_totals(
@@ -269,15 +268,8 @@ def neighborhood_totals(
     """
     if (queued and bins.shape[0] == 1 and bins.shape[1] > 64
             and difference.dtype == mx.float32):
-        width = bins.shape[1]
-        threads = (32 if width <= 512 else 128 if width <= 1024
-                   else min(1024, ((width + 3) // 4 + 31) // 32 * 32))
-        n, s = _roi_neighborhood_totals_kernel(width)(
-            inputs=[bins, eligible, difference], grid=(ng * threads, 1, 1),
-            threadgroup=(threads, 1, 1), output_shapes=[(1, ng), (1, ng)],
-            output_dtypes=[mx.int32, mx.float32],
-        )
-        return n, s
+        counts, sums = _run_ngtdm_reduction(bins, eligible, difference, ng, chunks=1)
+        return counts[:, :, 0], sums[:, :, 0]
     counts, sums = ngtdm_level_reductions(bins, eligible, difference, ng)
     return counts.astype(mx.int32), sums
 
@@ -468,50 +460,6 @@ def run_statistics(
             for k, v in totals.items()}
 
 
-@lru_cache(maxsize=64)
-def _roi_run_counts_kernel(
-    shape: tuple[int, ...], offsets: tuple[tuple[int, ...], ...], ng: int,
-) -> MetalKernel:
-    """Compile the kernel that accumulates GLRLM counts for all ``offsets``.
-
-    Each run start walks its run and atomically increments
-    ``counts[direction, gray - 1, length - 1]``.
-    """
-    updates: list[str] = []
-    for direction, offset in enumerate(offsets):
-        before = neighbor_code(shape, tuple(-d for d in offset), "before")
-        after = neighbor_code(shape, offset, "after")
-        updates.append(f"""
-            {{
-                position = t;
-                {before}
-                if (before < 0 || !mask[before] || bins[before] != gray) {{
-                    int length = 1;
-                    while (true) {{
-                        {after}
-                        if (after < 0 || !mask[after] || bins[after] != gray) break;
-                        position = after;
-                        ++length;
-                    }}
-                    uint index = ({direction}u * {ng}u + uint(gray - 1))
-                                 * {max(shape)}u + uint(length - 1);
-                    atomic_fetch_add_explicit(&counts[index], 1u, memory_order_relaxed);
-                }}
-            }}
-        """)
-    return cast(MetalKernel, mx.fast.metal_kernel(
-        name="mlxradiomics_roi_run_counts", input_names=["bins", "mask"],
-        output_names=["counts"], atomic_outputs=True,
-        source=f"""
-            uint t = thread_position_in_grid.x;
-            if (t >= {prod(shape)}u || !mask[t]) return;
-            int gray = bins[t];
-            uint position;
-            {''.join(updates)}
-        """,
-    ))
-
-
 def _roi_run_statistics(
     bins: mx.array, mask: mx.array, shape: tuple[int, ...], ng: int, settings: Settings,
     offsets: tuple[tuple[int, ...], ...], selected: set[str], compensated: bool,
@@ -523,7 +471,7 @@ def _roi_run_statistics(
     count_bytes = len(offsets) * ng * columns * 4
     direct_counts: mx.array | None = None
     if count_bytes <= min(64 * 1024**2, settings.scratch_mib * 1024**2 // 2):
-        direct_counts = _roi_run_counts_kernel(shape, offsets, ng)(
+        direct_counts = resident_run_kernel(shape, offsets, ng)(
             inputs=[bins, mask], grid=(bins.size, 1, 1), threadgroup=(256, 1, 1),
             output_shapes=[(len(offsets), ng, columns)], output_dtypes=[mx.uint32],
             init_value=0,

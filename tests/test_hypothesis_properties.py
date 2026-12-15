@@ -31,42 +31,50 @@ from mlxradiomics.numerics.runtime import evaluate, mx
 @given(
     height=st.integers(min_value=6, max_value=14),
     width=st.integers(min_value=6, max_value=14),
-    grid=st.sampled_from([FourierGrid.DFT, FourierGrid.CENTERED]),
-    seed=st.integers(min_value=0, max_value=10_000),
+    data=st.data(),
 )
 @settings(max_examples=12, deadline=None)
 def test_prop_fft_simoncelli_and_riesz_match_numpy_oracle(
-    height: int, width: int, grid: FourierGrid, seed: int,
+    height: int, width: int, data: st.DataObject,
 ) -> None:
     """Batched Metal Simoncelli and Riesz FFT responses match a float64 NumPy oracle."""
-    rng = np.random.default_rng(seed)
-    image = rng.normal(size=(height, width)).astype(np.float32)
-    with mx.stream(mx.gpu):
-        arr = mx.array(image)
-        sim_lazy = simoncelli_response(arr, 1, grid)
-        riesz_lazy = riesz_simoncelli_responses(arr, 1, ((1, 0),), grid)[0]
-        evaluate(sim_lazy, riesz_lazy)
-        sim_actual = np.asarray(sim_lazy, dtype=np.float64)
-        riesz_actual = np.asarray(riesz_lazy, dtype=np.float64)
-    if grid is FourierGrid.DFT:
-        coords = [2 * math.pi * np.fft.fftfreq(s) for s in (height, width)]
-        centered = False
-    else:
-        coords = [
-            (np.arange(s, dtype=np.float64) - (s - 1) / 2) / ((s - 1) / 2) * math.pi
-            for s in (height, width)
-        ]
-        centered = True
-    g0, g1 = np.meshgrid(*coords, indexing="ij")
-    norm = np.sqrt(g0 * g0 + g1 * g1)
-    band = np.zeros_like(norm)
-    sel = (norm >= math.pi / 4) & (norm <= math.pi)
-    band[sel] = np.cos(math.pi / 2 * np.log2(2 * norm[sel] / math.pi))
-    if centered:
-        band = np.fft.ifftshift(band)
-    expected_sim = np.real(np.fft.ifftn(np.fft.fftn(image.astype(np.float64)) * band))
-    np.testing.assert_allclose(sim_actual, expected_sim, rtol=2e-4, atol=2e-5)
-    assert np.all(np.isfinite(riesz_actual))
+    flat = data.draw(
+        st.lists(
+            st.floats(
+                min_value=-10.0, max_value=10.0, allow_nan=False, allow_infinity=False, width=32,
+            ),
+            min_size=height * width,
+            max_size=height * width,
+        )
+    )
+    image = np.asarray(flat, dtype=np.float32).reshape(height, width)
+    for grid in (FourierGrid.DFT, FourierGrid.CENTERED):
+        with mx.stream(mx.gpu):
+            arr = mx.array(image)
+            sim_lazy = simoncelli_response(arr, 1, grid)
+            riesz_lazy = riesz_simoncelli_responses(arr, 1, ((1, 0),), grid)[0]
+            evaluate(sim_lazy, riesz_lazy)
+            sim_actual = np.asarray(sim_lazy, dtype=np.float64)
+            riesz_actual = np.asarray(riesz_lazy, dtype=np.float64)
+        if grid is FourierGrid.DFT:
+            coords = [2 * math.pi * np.fft.fftfreq(s) for s in (height, width)]
+            centered = False
+        else:
+            coords = [
+                (np.arange(s, dtype=np.float64) - (s - 1) / 2) / ((s - 1) / 2) * math.pi
+                for s in (height, width)
+            ]
+            centered = True
+        g0, g1 = np.meshgrid(*coords, indexing="ij")
+        norm = np.sqrt(g0 * g0 + g1 * g1)
+        band = np.zeros_like(norm)
+        sel = (norm >= math.pi / 4) & (norm <= math.pi)
+        band[sel] = np.cos(math.pi / 2 * np.log2(2 * norm[sel] / math.pi))
+        if centered:
+            band = np.fft.ifftshift(band)
+        expected_sim = np.real(np.fft.ifftn(np.fft.fftn(image.astype(np.float64)) * band))
+        np.testing.assert_allclose(sim_actual, expected_sim, rtol=2e-4, atol=2e-5)
+        assert np.all(np.isfinite(riesz_actual))
 
 
 @given(
@@ -139,35 +147,38 @@ def test_prop_lbp3d_harmonic_power_uses_square_and_parseval_constant(
         assert outputs["lbp-3D-m2"][2, 2, 2] == pytest.approx(0.0, abs=1e-5)
 
 
-@given(
-    exponent=st.integers(min_value=140, max_value=350),
-    sign=st.sampled_from([-1.0, 1.0]),
-)
+@given(exponent=st.integers(min_value=140, max_value=350))
 @settings(max_examples=20, deadline=None)
-def test_prop_ivh_restore_handles_extreme_exponents(exponent: int, sign: float) -> None:
+def test_prop_ivh_restore_handles_extreme_exponents(exponent: int) -> None:
     """IVH threshold restoration stays finite at subnormal/extreme lattice exponents."""
-    origin = sign * math.ldexp(1.0, -exponent)
-    step = math.ldexp(1.0, -exponent)
     bins = mx.array([[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]], dtype=mx.int32)
     valid = mx.ones_like(bins, dtype=mx.bool_)
-    result = ivh_statistics(bins, valid, 10, origin, step)
-    for name in ("IntensityAtVolumeFraction10", "IntensityAtVolumeFraction90",
-                 "IntensityFractionDifference"):
-        val = float(np.asarray(result[name], dtype=np.float32)[0])
-        assert math.isfinite(val) and not math.isnan(val)
-    vfd = float(np.asarray(result["VolumeFractionDifference"], dtype=np.float32)[0])
-    assert vfd == pytest.approx(0.8, rel=1e-6)
+    for sign in (-1.0, 1.0):
+        origin = sign * math.ldexp(1.0, -exponent)
+        step = math.ldexp(1.0, -exponent)
+        result = ivh_statistics(bins, valid, 10, origin, step)
+        for name in ("IntensityAtVolumeFraction10", "IntensityAtVolumeFraction90",
+                     "IntensityFractionDifference"):
+            val = float(np.asarray(result[name], dtype=np.float32)[0])
+            assert math.isfinite(val) and not math.isnan(val)
+        vfd = float(np.asarray(result["VolumeFractionDifference"], dtype=np.float32)[0])
+        assert vfd == pytest.approx(0.8, rel=1e-6)
 
 
-@given(
-    n=st.integers(min_value=2, max_value=6),
-    seed=st.integers(min_value=0, max_value=10_000),
-)
+@given(n=st.integers(min_value=2, max_value=6), data=st.data())
 @settings(max_examples=15, deadline=None)
-def test_prop_largest_symmetric_eigenvalue_matches_numpy(n: int, seed: int) -> None:
+def test_prop_largest_symmetric_eigenvalue_matches_numpy(n: int, data: st.DataObject) -> None:
     """Largest symmetric eigenvalue matches NumPy float64 eigvalsh on random matrices."""
-    rng = np.random.default_rng(seed)
-    mat = rng.normal(size=(n, n)).astype(np.float32)
+    flat = data.draw(
+        st.lists(
+            st.floats(
+                min_value=-10.0, max_value=10.0, allow_nan=False, allow_infinity=False, width=32,
+            ),
+            min_size=n * n,
+            max_size=n * n,
+        )
+    )
+    mat = np.asarray(flat, dtype=np.float32).reshape(n, n)
     sym = ((mat + mat.T) * 0.5).astype(np.float32)
     actual = float(np.asarray(largest_symmetric_eigenvalue(mx.array(sym[None, ...])))[0])
     expected = float(np.linalg.eigvalsh(sym.astype(np.float64))[-1])
@@ -235,16 +246,15 @@ def test_prop_gradient_magnitude_preserves_extreme_spacing(exp: int) -> None:
     np.testing.assert_allclose(actual, expected, rtol=1e-5, atol=0)
 
 
-@given(seed=st.integers(min_value=0, max_value=10_000))
+@given(values=st.lists(st.integers(min_value=0, max_value=3), min_size=64, max_size=64))
 @settings(max_examples=10, deadline=None)
-def test_prop_ibsi_voxel_glcm_glrlm_glszm_match_reference(seed: int) -> None:
+def test_prop_ibsi_voxel_glcm_glrlm_glszm_match_reference(values: list[int]) -> None:
     """Voxel-mode GLCM, GLRLM, and GLSZM match independent window enumeration."""
     from collections import Counter
 
     from scipy.ndimage import label as cc_label
 
-    rng = np.random.default_rng(seed)
-    image = rng.integers(0, 4, size=(4, 4, 4), dtype=np.int32).astype(np.float64)
+    image = np.asarray(values, dtype=np.int32).reshape(4, 4, 4).astype(np.float64)
     mask = np.zeros((4, 4, 4), dtype=np.uint8)
     mask[1:3, 1:3, 1:3] = 1
     features = (
@@ -281,14 +291,13 @@ def test_prop_ibsi_voxel_glcm_glrlm_glszm_match_reference(seed: int) -> None:
     )
 
 
-@given(seed=st.integers(min_value=0, max_value=10_000))
+@given(values=st.lists(st.integers(min_value=-200, max_value=199), min_size=343, max_size=343))
 @settings(max_examples=10, deadline=None)
-def test_prop_lbp3d_integer_samples_match_float64_reference(seed: int) -> None:
+def test_prop_lbp3d_integer_samples_match_float64_reference(values: list[int]) -> None:
     """LBP3D on integer CT inputs matches the float64 reference or raises undecidable."""
     from test_transforms import lbp3d_reference
 
-    rng = np.random.default_rng(seed)
-    image = rng.integers(-200, 200, size=(7, 7, 7), dtype=np.int16)
+    image = np.asarray(values, dtype=np.int16).reshape(7, 7, 7)
     mask = np.zeros(image.shape, dtype=bool)
     mask[3, 3, 3] = True
     options = TransformSettings(

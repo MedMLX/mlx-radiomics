@@ -91,7 +91,7 @@ def coordinate_counts(
     keys = mx.where(valid, i * columns + j, -1)
     if symmetric:
         keys = mx.concatenate([keys, mx.where(valid, j * columns + i, -1)], axis=1)
-    return _pad_rows([coalesce(row) for row in keys])
+    return _pad_rows(compact_cells([pending_cells(row) for row in keys]))
 
 
 def merge_counts(
@@ -103,8 +103,10 @@ def merge_counts(
     if bool(mx.any(mx.sum(all_counts.astype(mx.int64), axis=1) >= 2**31).item()):
         raise ValueError("merged texture count must be below 2**31")
     return _pad_rows(
-        [
-            coalesce(mx.where(weights > 0, row, -1), weights)
-            for row, weights in zip(all_keys, all_counts, strict=True)
-        ]
+        compact_cells(
+            [
+                pending_cells(mx.where(weights > 0, row, -1), weights)
+                for row, weights in zip(all_keys, all_counts, strict=True)
+            ]
+        )
     )

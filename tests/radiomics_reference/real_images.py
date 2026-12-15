@@ -12,6 +12,7 @@ from typing import Protocol, cast
 import nibabel as nib
 import numpy as np
 import numpy.typing as npt
+import pytest
 from scipy.ndimage import zoom
 
 
@@ -24,6 +25,13 @@ def _images(ct_path: str, liver_path: str, tumor_path: str) -> tuple[
     nib.Nifti1Image, nib.Nifti1Image, nib.Nifti1Image,
 ]:
     """Load the CT and its masks after checking their source-grid geometry."""
+    for path, env_var in (
+        (ct_path, "MEDMLX_TEST_CT"),
+        (liver_path, "MEDMLX_TEST_MASK"),
+        (tumor_path, "MEDMLX_TEST_TUMOR"),
+    ):
+        if not Path(path).is_file():
+            pytest.skip(f"Missing real-image fixture: {path} (set {env_var})")
     load = cast(Callable[[str], object], import_module("nibabel").load)
     images = tuple(load(path) for path in (ct_path, liver_path, tumor_path))
     if not all(isinstance(image, nib.Nifti1Image) for image in images):

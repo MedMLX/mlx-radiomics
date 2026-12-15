@@ -318,7 +318,7 @@ real_replace, real_link = os.replace, os.link
 
 def send_signal():
     sent.append(signum)
-    (output.parent / "publication-signals.json").write_text(json.dumps(sent))
+    (output.parent / "publication-signals.json").write_text(json.dumps(sent, allow_nan=False))
     os.kill(os.getpid(), signum)
 
 def interrupt_after_mutation(source, destination):
