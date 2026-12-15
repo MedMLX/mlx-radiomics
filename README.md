@@ -75,7 +75,7 @@ Brighter colors indicate higher values within each map.
 
 - **Geometry.** Files preserve the processed image grid. For arrays, pass `spacing` in millimeters in NumPy axis order. Omitted spacing defaults to 1 mm with a warning. Array exports use zero origin and identity direction.
 - **Precision.** Feature calculations use float32. In-memory maps default to float64 storage. Pass `map_dtype="float32"` to halve storage.
-- **Large studies.** Use [streaming batches](https://github.com/MedMLX/mlx-radiomics/blob/v1.3.0/docs/guide/python-api.md#streaming-voxel-batches) or [multi-case studies](https://github.com/MedMLX/mlx-radiomics/blob/v1.3.0/docs/guide/python-api.md#multi-case-studies). The [development version](https://github.com/MedMLX/mlx-radiomics/blob/dev/docs/guide/python-api.md) also offers `extract_lazy` and `extract_lazy_files` to read one map at a time.
+- **Large studies.** Use [streaming batches](https://github.com/MedMLX/mlx-radiomics/blob/v1.3.0/docs/guide/python-api.md#streaming-voxel-batches) or [multi-case studies](https://github.com/MedMLX/mlx-radiomics/blob/v1.3.0/docs/guide/python-api.md#multi-case-studies). `extract_lazy` and `extract_lazy_files` read one map at a time ([guide](https://github.com/MedMLX/mlx-radiomics/blob/v1.3.0/docs/guide/python-api.md)).
 
 ### Feature selection
 
