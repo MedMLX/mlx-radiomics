@@ -85,9 +85,14 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-## Documentation feature-map figure
+## Documentation feature maps
 
-The CT image and tumour contour in `docs/feature-maps.png` are case LUNG1-023 of
+`docs/ct-feature-maps.png` shows a cropped CT slice from [AMOS22](https://doi.org/10.5281/zenodo.7262581)
+(Ji et al., 2022, case amos_0008, slice 80) and local mean and entropy maps computed
+with mlxradiomics. The scan and figure are licensed under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+
+The CT image and tumor contour in `docs/feature-maps.png` are case LUNG1-023 of
 [NSCLC-Radiomics](https://doi.org/10.7937/K9/TCIA.2015.PF0M9REI), Aerts, Hugo J. W. L.
 et al. (2014), The Cancer Imaging Archive, licensed under
 [CC BY-NC 3.0](https://creativecommons.org/licenses/by-nc/3.0/). The figure shows a

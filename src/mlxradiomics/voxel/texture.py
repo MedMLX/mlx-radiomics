@@ -387,12 +387,11 @@ _NGTDM_FEATURES = r"""
               strength = NAN;
         if (total > 0) {
             float tf = float(total);
-            Acc ps = {0, 0}, sum_s = {0, 0}, weighted = {0, 0}, complexity_sum = {0, 0};
+            Acc ps = {0, 0}, sum_s = {0, 0}, complexity_sum = {0, 0};
             long contrast_num = 0, strength_num = 0, busy = 0;
             for (int a = 0; a < ng; a++) {
                 acc_add(ps, float(gn[a]) * s[a]);
                 acc_add(sum_s, s[a]);
-                acc_add(weighted, float(gn[a]) * s[a]);
                 for (int b = 0; b < ng; b++) {
                     long delta = long(gl[a]) - long(gl[b]);
                     contrast_num += gn[a] * gn[b] * delta * delta;
@@ -411,7 +410,7 @@ _NGTDM_FEATURES = r"""
             coarseness = psf > 0 ? 1.0f / psf : INFINITY;
             contrast = ng > 1 ? q_div(contrast_num, total * total) * sum_sf / tf
                                 / float(ng * (ng - 1)) : 0.0f;
-            busyness = busy > 0 ? acc_value(weighted) / float(busy)
+            busyness = busy > 0 ? acc_value(ps) / float(busy)
                                 : (psf > 0 ? INFINITY : NAN);
             complexity = acc_value(complexity_sum) / tf;
             float strength_value = q_div(strength_num, total);
@@ -463,8 +462,7 @@ def _ngtdm_feature_code(slots: tuple[int, ...]) -> str:
         declarations.append("long strength_num = 0;")
         pair_updates.append("strength_num += (gn[a] + gn[b]) * delta * delta;")
     if 2 in selected:
-        declarations.extend(("Acc weighted = {0, 0};", "long busy = 0;"))
-        level_updates.append("acc_add(weighted, float(gn[a]) * s[a]);")
+        declarations.append("long busy = 0;")
         pair_updates.append("""
             long product = gn[a] * long(gl[a]) - gn[b] * long(gl[b]);
             busy += product < 0 ? -product : product;
@@ -488,7 +486,7 @@ def _ngtdm_feature_code(slots: tuple[int, ...]) -> str:
         "coarseness = psf > 0 ? 1.0f / psf : INFINITY;",
         """contrast = ng > 1 ? q_div(contrast_num, total * total) * sum_sf / tf
                             / float(ng * (ng - 1)) : 0.0f;""",
-        """busyness = busy > 0 ? acc_value(weighted) / float(busy)
+        """busyness = busy > 0 ? acc_value(ps) / float(busy)
                             : (psf > 0 ? INFINITY : NAN);""",
         "complexity = acc_value(complexity_sum) / tf;",
         """float strength_value = q_div(strength_num, total);

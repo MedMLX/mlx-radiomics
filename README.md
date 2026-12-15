@@ -2,29 +2,28 @@
 
 # Radiomics
 
-Extract radiomics features and generate voxel maps from medical images.
+Measure individual lesions and map how intensity and texture vary across a scan.
 
 [![PyPI](https://img.shields.io/pypi/v/mlxradiomics)](https://pypi.org/project/mlxradiomics/)
 [![Python](https://img.shields.io/pypi/pyversions/mlxradiomics)](https://pypi.org/project/mlxradiomics/)
 [![Downloads](https://raw.githubusercontent.com/MedMLX/.github/badges/mlx-radiomics.svg)](https://github.com/MedMLX/.github/blob/badges/README.md)
-[![License](https://img.shields.io/badge/License-Apache_2.0-blue)](https://github.com/MedMLX/mlx-radiomics/blob/main/LICENSE)
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue)](https://github.com/MedMLX/mlx-radiomics/blob/v1.3.0/LICENSE)
 [![Apple Silicon](https://img.shields.io/badge/Apple_Silicon-MLX-black?logo=apple)](https://github.com/ml-explore/mlx)
 [![MedMLX](https://img.shields.io/badge/MedMLX-A51C30)](https://github.com/MedMLX/medmlx)
 
-<a href="https://medmlx.org/models/mlxradiomics/"><img src="https://raw.githubusercontent.com/MedMLX/mlx-radiomics/main/docs/feature-maps.png" alt="CT tumor ROI and six radiomics feature-map overlays" width="100%"></a>
+<a href="https://medmlx.org/models/mlxradiomics/"><img src="https://raw.githubusercontent.com/MedMLX/mlx-radiomics/main/docs/ct-feature-maps.png" alt="The same abdominal CT slice shown in grayscale, as a local mean intensity map and as a local entropy map" width="100%"></a>
 
-<sub>Six feature maps from [NSCLC-Radiomics](https://doi.org/10.7937/K9/TCIA.2015.PF0M9REI) case LUNG1-023 (Aerts et al., TCIA, CC BY-NC 3.0).</sub>
+<sub>Abdominal CT (left), local mean in HU (center) and entropy in bits (right). [AMOS22](https://doi.org/10.5281/zenodo.7262581) case amos_0008 (Ji et al., [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)).</sub>
 
-[Model guide](https://medmlx.org/models/mlxradiomics/) · [Getting started](https://github.com/MedMLX/mlx-radiomics/blob/main/docs/guide/getting-started.md) · [Python API](https://github.com/MedMLX/mlx-radiomics/blob/main/docs/guide/python-api.md) · [Feature catalog](https://github.com/MedMLX/mlx-radiomics/blob/main/docs/guide/features.md) · [Preprint](https://www.medrxiv.org/content/10.64898/2026.11.08.26367560v1)
+[Model guide](https://medmlx.org/models/mlxradiomics/) · [Python API](https://github.com/MedMLX/mlx-radiomics/blob/v1.3.0/docs/guide/python-api.md) · [Feature catalog](https://github.com/MedMLX/mlx-radiomics/blob/v1.3.0/docs/guide/features.md) · [Preprint](https://www.medrxiv.org/content/10.64898/2026.11.08.26367560v1)
 
 </div>
 
 | Input | Output |
 | :--- | :--- |
-| Aligned image + integer label mask | ROI features (JSON/CSV) or one float32 NIfTI map per feature |
+| 2D or 3D image and an integer mask on the same grid | Feature values per region or lesion, or one NIfTI map per selected feature |
 
-PyRadiomics feature names and parameter files, with configurable IBSI conventions. No
-model weights to download.
+Choose from 200 features, including shape measurements. The default set includes 93 intensity and texture features. No model weights are required.
 
 ## Install
 
@@ -37,124 +36,60 @@ uv pip install "mlxradiomics>=1.3.0"
 | Extra | Adds |
 | :--- | :--- |
 | `mlxradiomics[lbp]` | LBP3D derived images |
-| `mlxradiomics[viz]` | Static feature-map figures: `mlxradiomics.viz` provides five perceptually uniform palettes with reversed variants, ROI overlays, whole-ROI histograms, and PNG/PDF/SVG export |
+| `mlxradiomics[viz]` | [Feature maps, overlays and histograms](https://github.com/MedMLX/mlx-radiomics/blob/v1.3.0/docs/guide/visualization.md) in PNG, PDF or SVG |
 
-See the [visualization guide](https://github.com/MedMLX/mlx-radiomics/blob/main/docs/guide/visualization.md) and
-[runnable example](https://github.com/MedMLX/mlx-radiomics/blob/main/examples/visualize_feature_maps.py).
+For NumPy inputs, see [Getting started](https://github.com/MedMLX/mlx-radiomics/blob/v1.3.0/docs/guide/getting-started.md). For a source installation, see the [environment guide](https://github.com/MedMLX/mlx-radiomics/blob/v1.3.0/environment/README.md).
 
-## Python API
+## Run
 
-Start with image and mask files to preserve their physical geometry. Arrays use the
-same settings and result contract:
+Measure mean intensity and entropy across the region labeled `1`, then save both voxel maps.
 
 ```python
-from mlxradiomics import Settings, extract_files
+from mlxradiomics import Settings, export_files, extract_files
 
-result = extract_files(
-    "image.nii.gz", "mask.nii.gz",
-    settings=Settings(label=1, bin_width=25, features=("firstorder_Mean", "glcm_Contrast")),
+image, mask = "image.nii.gz", "mask.nii.gz"
+settings = Settings(
+    label=1, bin_width=10, kernel_radius=5,
+    features=("firstorder_Mean", "firstorder_Entropy"),
 )
-mean = result.features["original_firstorder_Mean"]
+
+roi = extract_files(image, mask, settings=settings)
+print(roi.features["original_firstorder_Mean"])
+
+saved = export_files(image, mask, "out", settings=settings)
+print(saved.maps["original_firstorder_Entropy"])
 ```
 
-Add `mode="voxel"` for maps in memory. Use `export_files` to write voxel maps
-without retaining every map in memory. `export` and `export_files` write maps,
-not ROI tables; the file runner below writes ROI JSON/CSV.
+Each voxel value summarizes a neighborhood centered on that voxel.
+The [CT example](https://github.com/MedMLX/mlx-radiomics/blob/main/examples/ct_feature_maps.py) uses a single axial slice, 10 HU bins and 11 × 11 neighborhoods.
+Brighter colors indicate higher values within each map.
 
-**Conventions:** defaults follow IBSI, even when using PyRadiomics feature names
-or parameter files. Select alternative definitions through individual `Settings`
-fields.
+### Inputs and outputs
 
-### Arrays and maps
+| Task | NumPy arrays | NIfTI or NRRD files | Result |
+| :--- | :--- | :--- | :--- |
+| Whole region | `extract` | `extract_files` | One float per feature |
+| [Connected lesions](https://github.com/MedMLX/mlx-radiomics/blob/v1.3.0/docs/guide/python-api.md#connected-lesions) | `extract_lesions` | `extract_lesions_files` | One result per lesion, largest first |
+| Maps in memory | `extract` | `extract_files` | With `mode="voxel"`, one NumPy array per feature |
+| Maps on disk | `export` | `export_files` | `features.json` and float32 NIfTI maps under `maps/` |
+
+- **Geometry.** Files preserve the processed image grid. For arrays, pass `spacing` in millimeters in NumPy axis order. Omitted spacing defaults to 1 mm with a warning. Array exports use zero origin and identity direction.
+- **Precision.** Feature calculations use float32. In-memory maps default to float64 storage. Pass `map_dtype="float32"` to halve storage.
+- **Large studies.** Use [streaming batches](https://github.com/MedMLX/mlx-radiomics/blob/v1.3.0/docs/guide/python-api.md#streaming-voxel-batches) or [multi-case studies](https://github.com/MedMLX/mlx-radiomics/blob/v1.3.0/docs/guide/python-api.md#multi-case-studies). The [development version](https://github.com/MedMLX/mlx-radiomics/blob/dev/docs/guide/python-api.md) also offers `extract_lazy` and `extract_lazy_files` to read one map at a time.
+
+### Feature selection
+
+Select individual names or pass a family to `list_features`. To list features available
+for 3D voxel maps, use `list_features(mode="voxel", ndim=3)`.
 
 ```python
-from mlxradiomics import Settings, extract, extract_files, export_files
+from mlxradiomics import Settings, list_features
 
-settings = Settings(label=2, features=("firstorder_Mean", "glcm_Contrast"))
-
-roi = extract(image, mask, spacing=(3.0, 1.0, 1.0), settings=settings)
-mean = roi.features["original_firstorder_Mean"]  # float
-
-voxel = extract_files("image.nii.gz", "mask.nii.gz", settings=settings, mode="voxel")
-mean_map = voxel.features["original_firstorder_Mean"]  # float64 NumPy array
-
-saved = export_files(
-    "image.nii.gz", "mask.nii.gz", "outputs/maps", settings=settings,
-)
-saved.report                                 # pathlib.Path to features.json
-saved.maps["original_firstorder_Mean"]        # pathlib.Path to a float32 NIfTI
-saved.metadata["settings"]                   # effective extraction settings
+settings = Settings(features=list_features("firstorder", "glcm"))
 ```
 
-| Operation | Arrays | NIfTI/NRRD files | Result |
-| --- | --- | --- | --- |
-| ROI features | `extract(image, mask)` | `extract_files(image_path, mask_path)` | `Result[float]` |
-| Voxel maps in memory | `extract(image, mask, mode="voxel")` | `extract_files(image_path, mask_path, mode="voxel")` | `Result[NDArray[np.float64]]` |
-| Voxel maps read one at a time | `with extract_lazy(image, mask) as result` | `with extract_lazy_files(image_path, mask_path) as result` | `Result[NDArray[np.float32]]`; each lookup builds one map |
-| Voxel maps on disk | `export(image, mask, output_dir)` | `export_files(image_path, mask_path, output_dir)` | `MapExport(report, maps, metadata)` |
-
-Options are keyword-only:
-
-| Option | Sets |
-| :--- | :--- |
-| `settings=` | Features and binning |
-| `transforms=` | Derived images |
-| `spacing=` | Array voxel sizes in NumPy axis order |
-
-- **Geometry:** file operations read geometry from the image. Array extraction warns
-  when `spacing` is omitted and assumes 1 mm on each axis. Array `export` writes zero
-  origin and identity direction; use file operations for scanner-aligned output, or
-  explicitly acknowledge synthetic coordinates with `allow_synthetic_geometry=True`.
-- **Precision:** feature arithmetic is float32. In-memory float64 maps hold those float32
-  results, not higher-precision calculations. Pass `map_dtype="float32"` to `extract`
-  or `extract_files` to halve retained map storage. Saved maps and streamed batches
-  are float32.
-
-Extraction results expose `.features` and `.metadata`; exports expose `.report`,
-`.maps` and `.metadata`. The [Python guide](https://github.com/MedMLX/mlx-radiomics/blob/main/docs/guide/python-api.md)
-covers settings, per-lesion extraction, streaming voxel batches and multi-case studies. The
-[visualization guide](https://github.com/MedMLX/mlx-radiomics/blob/main/docs/guide/visualization.md)
-covers figure export.
-
-## Parameter files
-
-The supported PyRadiomics sections are `setting`, `imageType` and `featureClass`.
-Unsupported keys, image types and per-image overrides raise `InvalidInputError`.
-
-```yaml
-setting:
-  binWidth: 25
-  label: 1
-  resampledPixelSpacing: [1.0, 1.0, 1.0]
-  interpolator: sitkLinear
-  padDistance: 1
-imageType:
-  Original: {}
-  Wavelet:
-    level: 1
-featureClass:
-  firstorder: [Mean, Entropy]
-  glcm: [Contrast, JointEntropy]
-```
-
-`imageType` keys: `Original`, `Square`, `SquareRoot`, `Logarithm`, `Exponential`,
-`Gradient`, `Wavelet`, `LoG`, `LBP2D`, `LBP3D`, `Mean`, `Laws`, `Gabor`,
-`SeparableWavelet`, `Simoncelli` (alias `NonseparableWavelet`) and `Riesz`.
-
-See [parameter files](https://github.com/MedMLX/mlx-radiomics/blob/main/docs/guide/parameters.md) for filter options and
-[conventions](https://github.com/MedMLX/mlx-radiomics/blob/main/docs/guide/python-api.md#conventions) for definition settings.
-
-## Features
-
-Use `list_features("firstorder", "glcm")` to select whole families, or
-`list_features(mode="voxel", ndim=3)` to discover names supported in that mode.
-Pass its result as `Settings(features=...)`. Selecting a family does not change
-binning or numerical conventions.
-
-`mlxradiomics.FEATURES` lists all 200 names, including all 116 non-deprecated
-PyRadiomics features. Without a `features` selection, extraction returns the 93
-PyRadiomics intensity and texture features; request shape and the other families
-by name.
+The [catalog](https://github.com/MedMLX/mlx-radiomics/blob/v1.3.0/docs/guide/features.md#catalog) includes all 116 non-deprecated PyRadiomics features.
+Shape features require explicit selection.
 
 | Family | Count | Modes |
 | --- | ---: | --- |
@@ -172,16 +107,36 @@ by name.
 | `momentinvariant` | 10 | 3D ROI |
 | `shape2D` | 9 | 2D ROI, or one slice of a 3D ROI |
 
-Calculation conventions such as kurtosis, shape covariance divisor, NGTDM
-singular cases and fixed-bin-size origin are independent `Settings` fields with
-IBSI defaults. Select each alternative explicitly; see
-[Conventions](https://github.com/MedMLX/mlx-radiomics/blob/main/docs/guide/python-api.md#conventions).
-The [feature catalog](https://github.com/MedMLX/mlx-radiomics/blob/main/docs/guide/features.md#catalog) lists public names and
-their IBSI identifiers.
+### Parameter files
 
-## MedMLX and automation
+The [file runner](https://github.com/MedMLX/mlx-radiomics/blob/v1.3.0/docs/guide/runner.md) accepts PyRadiomics settings as a dictionary
+(`params`) or a YAML file (`params_path`). Supply one or the other.
+The [parameter guide](https://github.com/MedMLX/mlx-radiomics/blob/v1.3.0/docs/guide/parameters.md) lists supported filters and options.
 
-The [MedMLX MCP server](https://github.com/MedMLX/medmlx/blob/main/docs/mcp.md) installs this runtime and lets an AI agent describe, check and run `mlxradiomics`.
+```yaml
+setting:
+  label: 1
+  binWidth: 10
+  kernelRadius: 5
+imageType:
+  Original: {}
+featureClass:
+  firstorder: [Mean, Entropy]
+```
+
+[IBSI conventions](https://github.com/MedMLX/mlx-radiomics/blob/v1.3.0/docs/guide/python-api.md#conventions) apply by default, including
+when you load a PyRadiomics file. Unsupported keys, image types and per-image overrides
+raise `InvalidInputError`.
+
+### Limits
+
+- Shape, local intensity and moment invariants describe whole regions. Local intensity and moment invariants require 3D input.
+- Undefined values are NaN and overflow yields infinity. Use NiBabel to preserve NaNs in saved maps. SimpleITK reads them as zero.
+- Detached inputs such as `.nhdr` require a new output directory even with `overwrite=True`.
+
+## Use with MedMLX
+
+Use the [MedMLX MCP server](https://github.com/MedMLX/medmlx/blob/main/docs/mcp.md) to run `mlxradiomics` from an MCP client.
 
 ```sh
 uv tool install --python 3.13 "medmlx[vision,mcp]"
@@ -192,45 +147,22 @@ claude mcp add --scope user medmlx -- "$MEDMLX" serve --root "$HOME/medmlx-work"
 
 For Codex, use `codex mcp add medmlx -- "$MEDMLX" serve --root "$HOME/medmlx-work"`. Other MCP clients take the same command and arguments. The same install provides the `medmlx` CLI, for example `medmlx describe mlxradiomics`.
 
-The MCP `run_model` tool takes the arguments of `mlxradiomics.medmlx.run` below.
-
-### File runner
+The MCP tool `run_model` accepts the same inputs as the Python file runner.
 
 ```python
 from mlxradiomics.medmlx import run
 
 result = run(image_path="image.nii.gz", mask_path="mask.nii.gz", output_dir="features")
-result["outputs"]["features"]  # path to the report
+print(result["outputs"]["features_table"])
 ```
 
-### Inputs and outputs
-
-Use a 2D or 3D NIfTI/NRRD image and an integer label mask on the same grid. `label`
-defaults to 1. Set `overwrite=True` to replace existing outputs.
-
-| Mode | Writes |
+| Mode | Files |
 | :--- | :--- |
-| ROI (default) | `features.json` (role `features`) and `features.csv` (role `features_table`) |
-| `voxel=True` | float32 NIfTI maps under `maps/`, zero outside the ROI |
+| Region (default) | `features.json` and `features.csv` |
+| `voxel=True` | `features.json` and float32 NIfTI maps under `maps/`, zero outside the region |
 
-Feature keys include image, family and name, such as `original_glcm_Contrast`.
-The result contains `outputs`, `artifacts` and `details`. See the
-[runner guide](https://github.com/MedMLX/mlx-radiomics/blob/main/docs/guide/runner.md)
-for all arguments, report fields, geometry and error handling.
-
-## Limits
-
-- Shape, local intensity and moment invariants are ROI-only; local intensity and moment
-  invariants need 3D input.
-- Feature arithmetic is float32. Undefined values are NaN; overflow is infinity.
-- Read voxel maps with NiBabel; SimpleITK reads stored NaN voxels as zero.
-- Detached inputs such as `.nhdr` require a new output directory, even with
-  `overwrite=True`.
-
-See the [environment guide](https://github.com/MedMLX/mlx-radiomics/blob/main/environment/README.md)
-for development.
+> **For AI agents** — Use `describe_model` and `model_readiness` to check inputs, `run_model` to start extraction and `get_job` to check progress.
 
 ## License
 
-[Apache-2.0](https://github.com/MedMLX/mlx-radiomics/blob/main/LICENSE). See [third-party notices](https://github.com/MedMLX/mlx-radiomics/blob/main/THIRD_PARTY_NOTICES.md), including CC BY 4.0 attribution
-for adapted IBSI manifest definitions.
+[Apache-2.0](https://github.com/MedMLX/mlx-radiomics/blob/v1.3.0/LICENSE). The [third-party notices](https://github.com/MedMLX/mlx-radiomics/blob/v1.3.0/THIRD_PARTY_NOTICES.md) include CC BY 4.0 attribution for adapted IBSI manifest definitions.
