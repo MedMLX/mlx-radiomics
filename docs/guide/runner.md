@@ -28,6 +28,21 @@ Other MCP clients take the same command and arguments. The same install provides
 `medmlx` CLI, for example `medmlx describe mlxradiomics`. The MCP `run_model` tool
 takes the arguments of `run`.
 
+{func}`mlxradiomics.medmlx.load_model` keeps one process, with MLX and its compiled
+kernels, for several cases; MedMLX cohorts use it. Each `model.run` call takes the
+arguments of `run`:
+
+```python
+from mlxradiomics.medmlx import load_model
+
+with load_model() as model:
+    for case in ["case1", "case2"]:
+        model.run(
+            image_path=f"{case}/image.nii.gz", mask_path=f"{case}/mask.nii.gz",
+            output_dir=f"features/{case}",
+        )
+```
+
 ## Arguments
 
 | Argument | Default | Meaning |

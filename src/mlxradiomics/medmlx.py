@@ -37,6 +37,7 @@ MODEL: ModelDeclaration = {
     "label": "Radiomics feature extraction on Metal",
     "task": "feature-extraction",
     "run": "mlxradiomics.medmlx:run",
+    "cohort": "mlxradiomics.medmlx:load_model",
     # Approximate GPU memory in GB for the default ROI features of one organ: a whole
     # liver (715,158 voxels of a 512x512x99 CT) peaks at 153 MiB of MLX memory.
     "peak_memory_gb": 0.2,
@@ -126,6 +127,7 @@ def run(
     """Extract radiomics features from one NIfTI/NRRD image and label mask.
 
     File I/O dependencies are included. No model weights or checkpoint directory are used.
+    To extract several cases in one process, use :func:`load_model`.
 
     Args:
         image_path: 2D/3D ``.nii``, ``.nii.gz``, or ``.nrrd``/``.nhdr`` image.
@@ -192,6 +194,75 @@ def run(
         voxel=voxel, overwrite=overwrite, scratch_dir=scratch_dir,
         max_scratch_mib=max_scratch_mib,
     )
+
+
+class RadiomicsModel:
+    """Serial radiomics extractions in one process until :meth:`close`.
+
+    There are no weights to keep. The model keeps MLX imported and its compiled
+    Metal kernels warm across cases, which a one-shot run in a new process
+    recompiles every time; each :meth:`run` call has the one-shot :func:`run`
+    contract, and MLX's buffer cache is cleared after each call.
+    """
+
+    def __init__(self) -> None:
+        """Import MLX, raising ``MissingDependencyError`` without a Metal GPU."""
+        from medmlx_core.runtime import import_mlx
+
+        self._mx = import_mlx()
+        self._open = True
+
+    def run(
+        self,
+        *,
+        image_path: str | os.PathLike[str],
+        mask_path: str | os.PathLike[str],
+        output_dir: str | os.PathLike[str],
+        params: Mapping[str, object] | None = None,
+        params_path: str | os.PathLike[str] | None = None,
+        label: int | None = None,
+        voxel: bool = False,
+        overwrite: bool = False,
+        scratch_dir: str | os.PathLike[str] | None = None,
+        max_scratch_mib: int | None = None,
+    ) -> RunResult:
+        """Extract features for one image and mask; see :func:`run`.
+
+        Raises:
+            RuntimeError: The model is closed.
+        """
+        if not self._open:
+            raise RuntimeError("Radiomics model is closed")
+        try:
+            return run(
+                image_path=image_path, mask_path=mask_path, output_dir=output_dir,
+                params=params, params_path=params_path, label=label, voxel=voxel,
+                overwrite=overwrite, scratch_dir=scratch_dir, max_scratch_mib=max_scratch_mib,
+            )
+        finally:
+            # Return this case's freed buffers before the next case.
+            self._mx.clear_cache()
+
+    def close(self) -> None:
+        """Clear MLX's buffer cache; later :meth:`run` calls raise ``RuntimeError``."""
+        self._open = False
+        self._mx.clear_cache()
+
+    def __enter__(self) -> RadiomicsModel:
+        """Return this model for a ``with`` block that closes it on exit."""
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        """Close the model."""
+        self.close()
+
+
+def load_model() -> RadiomicsModel:
+    """Prepare one process for several extractions, or for a MedMLX cohort.
+
+    Close the returned model, or use it as a context manager, when done.
+    """
+    return RadiomicsModel()
 
 
 def extract_case(

@@ -24,16 +24,18 @@ from radiomics_reference.real_images import hcc_crop
 import mlxradiomics
 from mlxradiomics.contracts.json import JsonValue
 from mlxradiomics.imaging.io import read_image
-from mlxradiomics.medmlx import run
+from mlxradiomics.medmlx import load_model, run
 
 MEAN = {"featureClass": {"firstorder": ["Mean"]}}
 # Untyped view of the runner for deserialized invalid argument values.
 extract_untyped = cast(Callable[..., object], run)
 
 
-def _write_pair(directory: Path) -> tuple[Path, Path]:
+def _write_pair(
+    directory: Path, crop: tuple[slice, slice, slice] = np.s_[105:109, 215:220, 62:68]
+) -> tuple[Path, Path]:
     directory.mkdir(parents=True, exist_ok=True)
-    values, labels, _ = hcc_crop(np.s_[105:109, 215:220, 62:68])
+    values, labels, _ = hcc_crop(crop)
     image, mask = sitk.GetImageFromArray(values), sitk.GetImageFromArray(labels)
     image.SetSpacing((1.5, 1.0, 0.8))
     image.SetOrigin((3.0, -2.0, 5.0))
@@ -75,6 +77,25 @@ def test_run_roi_writes_independent_first_order_values(tmp_path: Path) -> None:
         header, values = csv.reader(handle)
     assert dict(zip(header, map(float, values), strict=True)) == pytest.approx(expected)
     assert unrelated.read_bytes() == b"previous features"
+
+
+def test_loaded_model_matches_one_shot_runs(tmp_path: Path) -> None:
+    """A loaded model writes the one-shot feature tables for two cases, then rejects reuse."""
+    pairs = [
+        _write_pair(tmp_path / "a"),
+        _write_pair(tmp_path / "b", np.s_[100:106, 210:218, 60:66]),
+    ]
+    with load_model() as model:
+        loaded = [
+            model.run(image_path=image, mask_path=mask, output_dir=tmp_path / f"loaded{index}")
+            for index, (image, mask) in enumerate(pairs)
+        ]
+    with pytest.raises(RuntimeError):
+        model.run(image_path=pairs[0][0], mask_path=pairs[0][1], output_dir=tmp_path / "closed")
+    for index, ((image, mask), result) in enumerate(zip(pairs, loaded, strict=True)):
+        single = run(image_path=image, mask_path=mask, output_dir=tmp_path / f"single{index}")
+        tables = [validate_outputs(item)[0]["features_table"] for item in (result, single)]
+        assert Path(tables[0]).read_bytes() == Path(tables[1]).read_bytes()
 
 
 def test_run_voxel_writes_local_means_on_the_input_grid(tmp_path: Path) -> None:
