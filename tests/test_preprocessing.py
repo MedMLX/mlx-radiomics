@@ -115,7 +115,7 @@ def test_sigma_resegmentation_is_invariant_to_positive_intensity_scale(
         assert np.flatnonzero(data.roi[0]).tolist() == kept
 
 
-@pytest.mark.parametrize("count", [1, 7, 8, 32, 64])
+@pytest.mark.parametrize("count", [1, 7, 8, 23, 24, 32, 64, 4096])
 @pytest.mark.parametrize("flat", [False, True])
 def test_fixed_bin_count_uses_closed_form_bins(count: int, flat: bool) -> None:
     image = hcc_background((4, 6)) if flat else hcc_patch((4, 6))[0]

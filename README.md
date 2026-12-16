@@ -136,16 +136,12 @@ raise `InvalidInputError`.
 
 ## Use with MedMLX
 
-Use the [MedMLX MCP server](https://github.com/MedMLX/medmlx/blob/main/docs/mcp.md) to run `mlxradiomics` from an MCP client.
+Follow the [MedMLX MCP setup guide](https://github.com/MedMLX/medmlx/blob/main/docs/mcp.md) to run `mlxradiomics` from an MCP client.
 
 ```sh
 uv tool install --python 3.13 "medmlx[vision,mcp]"
-MEDMLX="$(uv tool dir --bin --color never)/medmlx"
-mkdir -p "$HOME/medmlx-work"
-claude mcp add --scope user medmlx -- "$MEDMLX" serve --root "$HOME/medmlx-work"
+medmlx describe mlxradiomics
 ```
-
-For Codex, use `codex mcp add medmlx -- "$MEDMLX" serve --root "$HOME/medmlx-work"`. Other MCP clients take the same command and arguments. The same install provides the `medmlx` CLI, for example `medmlx describe mlxradiomics`.
 
 The MCP tool `run_model` accepts the same inputs as the Python file runner.
 
@@ -161,7 +157,7 @@ print(result["outputs"]["features_table"])
 | Region (default) | `features.json` and `features.csv` |
 | `voxel=True` | `features.json` and float32 NIfTI maps under `maps/`, zero outside the region |
 
-> **For AI agents** — Use `describe_model` and `model_readiness` to check inputs, `run_model` to start extraction and `get_job` to check progress.
+Use `describe_model` and `model_readiness` to check inputs, `run_model` to start extraction and `get_job` to check progress.
 
 ## License
 

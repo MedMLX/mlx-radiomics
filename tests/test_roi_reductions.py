@@ -6,8 +6,95 @@ import numpy as np
 import pytest
 
 from mlxradiomics.features.texture import neighborhood_totals
-from mlxradiomics.numerics.reduction import compensated_sum_rows, directional_mean
+from mlxradiomics.numerics.reduction import (
+    compensated_masked_pair_sum_rows,
+    compensated_sum_rows,
+    directional_mean,
+    sum_rows,
+)
 from mlxradiomics.numerics.runtime import array_from_bool, mx
+
+
+@pytest.mark.parametrize("shape", [(0, 4), (0,), (3, 0), (3, 0, 5)])
+def test_empty_row_sums_preserve_the_batch(shape: tuple[int, ...]) -> None:
+    sums = sum_rows(mx.zeros(shape, dtype=mx.float32))
+    assert sums.dtype == mx.float32
+    np.testing.assert_array_equal(np.asarray(sums, dtype=np.float32), np.zeros(shape[0]))
+
+
+@pytest.mark.parametrize("shape", [(0, 5), (3, 0), (0, 0)])
+def test_empty_compensated_rows_have_zero_totals(shape: tuple[int, int]) -> None:
+    values = mx.zeros(shape, dtype=mx.float32)
+    mask = mx.zeros(shape, dtype=mx.bool_)
+    scale = mx.ones((shape[0],), dtype=mx.float32)
+    for sums in (
+        compensated_sum_rows(values),
+        compensated_masked_pair_sum_rows(values, values, mask, scale),
+    ):
+        assert sums.dtype == mx.float32
+        np.testing.assert_array_equal(np.asarray(sums, dtype=np.float32), np.zeros(shape[0]))
+
+
+@pytest.mark.parametrize("width", [3, 127, 129, 512, 513, 1025, 2049])
+def test_masked_pair_sums_recover_scaled_tails_by_row(width: int) -> None:
+    # Cancel high parts across the row. Include a masked NaN and give each
+    # row different low parts, a distinct divisor and a different mask.
+    high = np.ones((3, width), dtype=np.float32)
+    high[:, 0], high[:, -1] = 1e8, -1e8
+    low = np.broadcast_to(np.array([[0.5], [-0.25], [0.125]], dtype=np.float32), high.shape)
+    mask = np.ones_like(high, dtype=np.bool_)
+    mask[1, 1:-1:2] = False
+    mask[2] = False
+    high[~mask] = np.nan
+    scale = np.array([1, 2, 4], dtype=np.float32)
+    expected = np.array([
+        math.fsum(float(x) for part in (high, low) for x in part[i, mask[i]]) / scale[i]
+        for i in range(len(high))
+    ], dtype=np.float32)
+    totals = compensated_masked_pair_sum_rows(
+        mx.array(high), mx.array(low), array_from_bool(mask), mx.array(scale)
+    )
+    np.testing.assert_array_equal(np.asarray(totals, dtype=np.float32), expected)
+
+
+def test_pairwise_sum_checks_dtype_before_returning_an_empty_batch() -> None:
+    with pytest.raises(ValueError, match="float32 or int32"):
+        sum_rows(mx.zeros((0, 3), dtype=mx.float16))
+
+
+def test_many_short_rows_sum_independently() -> None:
+    rows = 2**17 + 1
+    values = np.arange(2 * rows, dtype=np.int32).reshape(rows, 2)
+    sums = sum_rows(mx.array(values))
+    np.testing.assert_array_equal(
+        np.asarray(sums, dtype=np.int32), values.sum(axis=1, dtype=np.int32)
+    )
+
+
+def test_pairwise_tree_keeps_row_boundaries_across_changing_widths() -> None:
+    # Each chunk ends at a different column. Powers of two and adjacent widths
+    # exercise the same compiled block with and without cross-row padding.
+    rng = np.random.default_rng(204)
+    for width in (3, 4, 513, 1024, 1025, 2049, 2048, 2**20 + 3, 1026):
+        values = rng.integers(-20, 21, size=(3, width), dtype=np.int32)
+        counts = sum_rows(mx.array(values))
+        assert counts.dtype == mx.int32
+        np.testing.assert_array_equal(
+            np.asarray(counts, dtype=np.int32), values.sum(axis=1, dtype=np.int32)
+        )
+        floats = values.astype(np.float32)
+        floats[:, 0:2] = [1e8, 1]
+        floats[:, 2] = -1e8
+        # The first two leaves round to 1e8 before cancellation. Compute each
+        # subsequent level in NumPy with a separate output for every pair.
+        expected = floats
+        while expected.shape[1] > 1:
+            if expected.shape[1] % 2:
+                expected = np.pad(expected, ((0, 0), (0, 1)))
+            expected = expected[:, ::2] + expected[:, 1::2]
+        sums = sum_rows(mx.array(floats))
+        assert sums.dtype == mx.float32
+        np.testing.assert_array_equal(np.asarray(sums, dtype=np.float32), expected[:, 0])
 
 
 @pytest.mark.parametrize("compensated", [False, True])

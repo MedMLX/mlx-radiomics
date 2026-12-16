@@ -7,34 +7,47 @@ from mlxradiomics.numerics.protocols import MetalKernel
 from mlxradiomics.numerics.runtime import mx
 
 
+def _tree_layout(width: int) -> tuple[int, int, int]:
+    """Return the power-of-two block, chunks per row and threads per chunk.
+
+    A row occupies the second grid dimension so the first does not overflow
+    MLX's signed grid limit for large batches. Each block uses at most 4 KiB.
+    """
+    block = min(1024, 1 << (width - 1).bit_length())
+    return block, (width + block - 1) // block, min(256, block)
+
+
 @lru_cache(maxsize=64)
-def _pairwise_kernel(width: int, block: int, dtype: mx.Dtype) -> MetalKernel:
-    """Compile the fixed adjacent-pair tree that sums ``block``-wide chunks of each row."""
-    if dtype not in (mx.float32, mx.int32):
-        raise ValueError("pairwise reduction requires float32 or int32")
+def _pairwise_kernel(block: int, dtype: mx.Dtype) -> MetalKernel:
+    """Compile one adjacent-pair tree per block size and dtype.
+
+    Different gray-level counts change the row stride. Read that stride from
+    the input so those rows share a Metal pipeline without changing the tree.
+    """
     scalar = "float" if dtype == mx.float32 else "int"
-    chunks = (width + block - 1) // block
     return cast(MetalKernel, mx.fast.metal_kernel(
         name="mlxradiomics_pairwise_sum", input_names=["values"], output_names=["sums"],
         source=f"""
             uint lane = thread_position_in_threadgroup.x;
-            uint group = threadgroup_position_in_grid.x;
-            uint row = group / {chunks};
-            uint chunk = group % {chunks};
+            uint threads = threads_per_threadgroup.x;
+            uint chunk = threadgroup_position_in_grid.x;
+            uint row = threadgroup_position_in_grid.y;
+            uint width = uint(values_shape[1]);
+            uint chunks = (width + {block - 1}u) / {block}u;
             threadgroup {scalar} work[{block}];
-            for (uint i = lane; i < {block}; i += 256) {{
+            for (uint i = lane; i < {block}; i += threads) {{
                 ulong index = ulong(chunk) * {block} + i;
-                work[i] = index < {width} ? values[ulong(row) * {width} + index] : 0;
+                work[i] = index < width ? values[ulong(row) * width + index] : 0;
             }}
             threadgroup_barrier(mem_flags::mem_threadgroup);
             for (uint step = 1; step < {block}; step *= 2) {{
-                for (uint i = lane; i < {block} / (2 * step); i += 256) {{
+                for (uint i = lane; i < {block} / (2 * step); i += threads) {{
                     uint left = i * 2 * step;
                     work[left] = work[left] + work[left + step];
                 }}
                 threadgroup_barrier(mem_flags::mem_threadgroup);
             }}
-            if (lane == 0) sums[group] = work[0];
+            if (lane == 0) sums[ulong(row) * chunks + chunk] = work[0];
         """,
     ))
 
@@ -42,8 +55,8 @@ def _pairwise_kernel(width: int, block: int, dtype: mx.Dtype) -> MetalKernel:
 def sum_rows(values: mx.array) -> mx.array:
     """Sum each row with a fixed pairwise (adjacent-pair) addition tree.
 
-    The tree for a row depends only on its width, not on the batch size, so one center gets
-    the same float32 sum however voxels are batched. Odd tails are zero-padded.
+    The tree depends only on the row width. Each center gets the same float32
+    sum across batch sizes. Odd tails are zero-padded. Empty rows sum to zero.
 
     Args:
         values: Float32 or int32 array ``(batch, ...)``; trailing axes are flattened.
@@ -52,19 +65,22 @@ def sum_rows(values: mx.array) -> mx.array:
         Array ``(batch,)`` of the same dtype.
 
     Raises:
-        ValueError: If a row has more than one element and the dtype is not float32 or int32.
-            Singleton rows are returned without invoking the dtype-checked reduction kernel.
+        ValueError: If a reduction or empty sum uses a dtype other than float32 or int32.
+            Nonempty batches of singleton rows are returned unchanged.
     """
-    values = mx.reshape(values, (values.shape[0], -1))
+    rows = values.shape[0]
+    if rows and values.size == rows:
+        return mx.reshape(values, (rows,))
+    if values.dtype not in (mx.float32, mx.int32):
+        raise ValueError("pairwise reduction requires float32 or int32")
+    if values.size == 0:
+        return mx.zeros((rows,), dtype=values.dtype)
+    values = mx.reshape(values, (rows, -1))
     while values.shape[1] > 1:
-        width = values.shape[1]
-        # Power-of-two contiguous blocks preserve the original adjacent-pair tree.
-        # Zero padding replaces odd tails; threadgroup storage never exceeds 4 KiB.
-        block = min(1024, 1 << (width - 1).bit_length())
-        chunks = (width + block - 1) // block
-        values = _pairwise_kernel(width, block, values.dtype)(
-            inputs=[values], grid=(values.shape[0] * chunks * 256, 1, 1),
-            threadgroup=(256, 1, 1), output_shapes=[(values.shape[0], chunks)],
+        block, chunks, threads = _tree_layout(values.shape[1])
+        values = _pairwise_kernel(block, values.dtype)(
+            inputs=[values], grid=(chunks * threads, rows, 1),
+            threadgroup=(threads, 1, 1), output_shapes=[(rows, chunks)],
             output_dtypes=[values.dtype],
         )[0]
     return values[:, 0]
@@ -113,13 +129,13 @@ def _compensated_tree_kernel(block: int, masked_pairs: bool) -> MetalKernel:
         output_names=["totals", *(f"error{level}" for level in range(levels))],
         source=f"""
             uint lane = thread_position_in_threadgroup.x;
-            uint group = threadgroup_position_in_grid.x;
+            uint threads = threads_per_threadgroup.x;
+            uint chunk = threadgroup_position_in_grid.x;
+            uint row = threadgroup_position_in_grid.y;
             ulong width = {width};
             uint chunks = uint((width + {block - 1}) / {block});
-            uint row = group / chunks;
-            uint chunk = group % chunks;
             threadgroup float work[{block}];
-            for (uint i = lane; i < {block}; i += 256) {{
+            for (uint i = lane; i < {block}; i += threads) {{
                 ulong index = ulong(chunk) * {block} + i;
                 {load}
             }}
@@ -127,7 +143,7 @@ def _compensated_tree_kernel(block: int, masked_pairs: bool) -> MetalKernel:
             uint level = 0;
             for (uint step = 1; step < {block}; step *= 2) {{
                 level += 1;
-                for (uint i = lane; i < {block} / (2 * step); i += 256) {{
+                for (uint i = lane; i < {block} / (2 * step); i += threads) {{
                     uint left_index = i * 2 * step;
                     float left = work[left_index];
                     float right = work[left_index + step];
@@ -138,7 +154,7 @@ def _compensated_tree_kernel(block: int, masked_pairs: bool) -> MetalKernel:
                 }}
                 threadgroup_barrier(mem_flags::mem_threadgroup);
             }}
-            if (lane == 0) totals[group] = work[0];
+            if (lane == 0) totals[ulong(row) * chunks + chunk] = work[0];
         """,
     ))
 
@@ -182,15 +198,16 @@ def _compensated_tree(
     own ``(rows, floor(entries / 2))`` array and reduced by the same ``mx.sum`` as the
     level-by-level tree, then accumulated level by level from zero.
     """
+    if not rows or not width:
+        return mx.zeros((rows,), dtype=mx.float32)
     level_sums: list[mx.array] = []
     current = inputs
     while width > 1:
-        block = min(1024, 1 << (width - 1).bit_length())
+        block, chunks, threads = _tree_layout(width)
         levels = block.bit_length() - 1
-        chunks = (width + block - 1) // block
         shapes = [(rows, ((width + (1 << level) - 1) >> level) // 2) for level in range(levels)]
         outputs = _compensated_tree_kernel(block, masked_pairs)(
-            inputs=current, grid=(rows * chunks * 256, 1, 1), threadgroup=(256, 1, 1),
+            inputs=current, grid=(chunks * threads, rows, 1), threadgroup=(threads, 1, 1),
             output_shapes=[(rows, chunks), *shapes],
             output_dtypes=[mx.float32] * (1 + levels),
         )
@@ -236,8 +253,6 @@ def compensated_sum_rows(values: mx.array) -> mx.array:
     if values.ndim != 2 or values.dtype != mx.float32:
         raise ValueError("compensated reduction requires a two-dimensional float32 array")
     rows, width = values.shape
-    if rows == 0:
-        return mx.zeros((0,), dtype=mx.float32)
     return _compensated_tree([values], rows, width, masked_pairs=False)
 
 
@@ -269,8 +284,6 @@ def compensated_masked_pair_sum_rows(
     ):
         raise ValueError("masked pair reduction requires matching float32 rows and a bool mask")
     rows, columns = high.shape
-    if rows == 0:
-        return mx.zeros((0,), dtype=mx.float32)
     return _compensated_tree([high, low, valid, scale], rows, 2 * columns, masked_pairs=True)
 
 

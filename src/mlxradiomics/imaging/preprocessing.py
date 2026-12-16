@@ -280,7 +280,9 @@ def _lattice_bins(
     The threshold table is merely a representation: rounded coincident edges and an
     edge outside binary64 cannot change the exact mathematical classification.
     """
-    if levels <= 65536:
+    # For small ROIs, classify the samples directly when there are more
+    # thresholds than samples. Both routes respect the exact binary64 lattice.
+    if levels <= min(65536, selected.size):
         exact = [origin + index * width for index in range(first, first + levels + 1)]
         try:
             edges = np.array([float(edge) for edge in exact], dtype=np.float64)
