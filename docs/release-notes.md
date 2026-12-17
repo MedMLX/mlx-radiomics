@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+## 1.5.0
+
+Adds multi-region ROI extraction with shared image preparation, adds Python 3.14 support, and keeps MedMLX model discovery from initializing Metal.
+
+### Highlights
+- **Extract multiple regions in one pass.** `extract_regions`, `extract_regions_files`, and `mlxradiomics.medmlx.extract_regions` read the image and mask once and share whole-image normalization, mask correction, and IBSI image interpolation across labels. Each label's result matches an independent single-label run.
+- **Python 3.14 support.** Installs and runs on Python 3.13 and 3.14.
+
+### Fixes
+- **Model discovery no longer imports MLX.** Importing `mlxradiomics.medmlx` to list available MedMLX models now defers loading MLX and Metal until an extraction runs.
+- **Uppercase NIfTI files run full validation.** `.NII` and `.NII.GZ` inputs now pass through the same finite-value and file-integrity checks as lowercase NIfTI files.
+- **Large batches of short rows no longer overflow Metal dispatch.** Reduction kernels now handle arbitrary row widths without failing on wide batches, and empty sums return cleanly.
+
 ## 1.4.0
 
 Adds lazy voxel-map extraction, fixes wavelet and Laws features on cropped regions, and returns NaN for first-order ratios with a zero denominator.

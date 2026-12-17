@@ -26,7 +26,9 @@ from mlxradiomics.contracts.types import (
     ExecutionMetadata,
     HostArray,
     ImageGeometryPayload,
+    RegionReport,
     RunDetails,
+    VoxelArray,
     VoxelSink,
     VoxelSinkFactory,
 )
@@ -155,6 +157,33 @@ def _write_csv(path: Path, values: Mapping[str, float]) -> None:
         writer.writerow(values.values())
 
 
+def _scalar_features(features: Mapping[str, float | VoxelArray]) -> dict[str, float]:
+    """Verify every ROI feature is a scalar float before serialization."""
+    values: dict[str, float] = {}
+    for name, value in features.items():
+        if isinstance(value, np.ndarray):
+            raise ModelExecutionError(f"ROI feature '{name}' did not return a scalar")
+        values[name] = value
+    return values
+
+
+def roi_report(
+    features: Mapping[str, float | VoxelArray],
+    metadata: ExecutionMetadata,
+) -> RegionReport:
+    """Build the strict JSON-safe schema-2 ROI report shared by single- and multi-region runs."""
+    values = _scalar_features(features)
+    safe_features: dict[str, JsonValue] = {
+        name: json_safe(values[name]) for name in sorted(values)
+    }
+    return {
+        "schema_version": 2,
+        "mode": "roi",
+        "details": report_details(metadata, count=len(safe_features)),
+        "features": safe_features,
+    }
+
+
 def publish_report(
     image: HostArray,
     mask: HostArray,
@@ -243,29 +272,27 @@ def publish_report(
                 source_geometry=source_geometry,
                 image_settings=image_settings,
             )
-            details = report_details(metadata, count=len(paths) if voxel else len(result.features))
-            payload: dict[str, JsonValue] = {
-                "schema_version": 2,
-                "mode": "voxel" if voxel else "roi",
-                "details": cast(JsonValue, details),
-            }
             if voxel:
                 if set(maps) != set(paths):
                     raise ModelExecutionError("voxel extraction did not produce every selected map")
-                payload["maps"] = cast(JsonValue, maps)
+                details = report_details(metadata, count=len(paths))
+                payload: dict[str, JsonValue] = {
+                    "schema_version": 2,
+                    "mode": "voxel",
+                    "details": cast(JsonValue, details),
+                    "maps": cast(JsonValue, maps),
+                }
+                report_text = json.dumps(
+                    json_safe(payload), indent=2, sort_keys=True, allow_nan=False,
+                )
             else:
-                values: dict[str, float] = {}
-                for name, value in result.features.items():
-                    if isinstance(value, np.ndarray):
-                        raise ModelExecutionError(f"ROI feature '{name}' did not return a scalar")
-                    values[name] = value
+                values = _scalar_features(result.features)
                 assert table is not None
                 _write_csv(publication.stage(table), values)
-                payload["features"] = cast(JsonValue, values)
-            publication.stage(report).write_text(
-                json.dumps(json_safe(payload), indent=2, sort_keys=True, allow_nan=False),
-                encoding="utf-8",
-            )
+                roi_payload = roi_report(values, metadata)
+                details = roi_payload["details"]
+                report_text = json.dumps(roi_payload, indent=2, sort_keys=True, allow_nan=False)
+            publication.stage(report).write_text(report_text, encoding="utf-8")
             publication.publish(overwrite=overwrite)
         finally:
             publication.cleanup()

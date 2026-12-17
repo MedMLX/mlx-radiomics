@@ -283,3 +283,12 @@ class RunDetails(TypedDict):
     spacing: list[float]
     feature_count: int
     execution: dict[str, JsonValue]
+
+
+class RegionReport(TypedDict):
+    """Schema-2 ROI report for one mask label, matching single-label ``features.json``."""
+
+    schema_version: Literal[2]
+    mode: Literal["roi"]
+    details: RunDetails
+    features: dict[str, JsonValue]

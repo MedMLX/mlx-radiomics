@@ -7,7 +7,7 @@ Measure individual lesions and map how intensity and texture vary across a scan.
 [![PyPI](https://img.shields.io/pypi/v/mlxradiomics)](https://pypi.org/project/mlxradiomics/)
 [![Python](https://img.shields.io/pypi/pyversions/mlxradiomics)](https://pypi.org/project/mlxradiomics/)
 [![Downloads](https://raw.githubusercontent.com/MedMLX/.github/badges/mlx-radiomics.svg)](https://github.com/MedMLX/.github/blob/badges/README.md)
-[![License](https://img.shields.io/badge/License-Apache_2.0-blue)](https://github.com/MedMLX/mlx-radiomics/blob/v1.4.0/LICENSE)
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue)](https://github.com/MedMLX/mlx-radiomics/blob/v1.5.0/LICENSE)
 [![Apple Silicon](https://img.shields.io/badge/Apple_Silicon-MLX-black?logo=apple)](https://github.com/ml-explore/mlx)
 [![MedMLX](https://img.shields.io/badge/MedMLX-A51C30)](https://github.com/MedMLX/medmlx)
 
@@ -15,7 +15,7 @@ Measure individual lesions and map how intensity and texture vary across a scan.
 
 <sub>Abdominal CT (left), local mean in HU (center) and entropy in bits (right). [AMOS22](https://doi.org/10.5281/zenodo.7262581) case amos_0008 (Ji et al., [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)).</sub>
 
-[Model guide](https://medmlx.org/models/mlxradiomics/) · [Python API](https://github.com/MedMLX/mlx-radiomics/blob/v1.4.0/docs/guide/python-api.md) · [Feature catalog](https://github.com/MedMLX/mlx-radiomics/blob/v1.4.0/docs/guide/features.md) · [Preprint](https://www.medrxiv.org/content/10.64898/2026.11.08.26367560v1)
+[Model guide](https://medmlx.org/models/mlxradiomics/) · [Python API](https://github.com/MedMLX/mlx-radiomics/blob/v1.5.0/docs/guide/python-api.md) · [Feature catalog](https://github.com/MedMLX/mlx-radiomics/blob/v1.5.0/docs/guide/features.md) · [Preprint](https://www.medrxiv.org/content/10.64898/2026.11.08.26367560v1)
 
 </div>
 
@@ -30,15 +30,15 @@ Choose from 200 features, including shape measurements. The default set includes
 ```bash
 uv venv --python 3.13
 source .venv/bin/activate
-uv pip install "mlxradiomics>=1.4.0"
+uv pip install "mlxradiomics>=1.5.0"
 ```
 
 | Extra | Adds |
 | :--- | :--- |
 | `mlxradiomics[lbp]` | LBP3D derived images |
-| `mlxradiomics[viz]` | [Feature maps, overlays and histograms](https://github.com/MedMLX/mlx-radiomics/blob/v1.4.0/docs/guide/visualization.md) in PNG, PDF or SVG |
+| `mlxradiomics[viz]` | [Feature maps, overlays and histograms](https://github.com/MedMLX/mlx-radiomics/blob/v1.5.0/docs/guide/visualization.md) in PNG, PDF or SVG |
 
-For NumPy inputs, see [Getting started](https://github.com/MedMLX/mlx-radiomics/blob/v1.4.0/docs/guide/getting-started.md). For a source installation, see the [environment guide](https://github.com/MedMLX/mlx-radiomics/blob/v1.4.0/environment/README.md).
+For NumPy inputs, see [Getting started](https://github.com/MedMLX/mlx-radiomics/blob/v1.5.0/docs/guide/getting-started.md). For a source installation, see the [environment guide](https://github.com/MedMLX/mlx-radiomics/blob/v1.5.0/environment/README.md).
 
 ## Run
 
@@ -69,13 +69,14 @@ Brighter colors indicate higher values within each map.
 | Task | NumPy arrays | NIfTI or NRRD files | Result |
 | :--- | :--- | :--- | :--- |
 | Whole region | `extract` | `extract_files` | One float per feature |
-| [Connected lesions](https://github.com/MedMLX/mlx-radiomics/blob/v1.4.0/docs/guide/python-api.md#connected-lesions) | `extract_lesions` | `extract_lesions_files` | One result per lesion, largest first |
+| Multiple regions | `extract_regions` | `extract_regions_files` | One result per mask label |
+| [Connected lesions](https://github.com/MedMLX/mlx-radiomics/blob/v1.5.0/docs/guide/python-api.md#connected-lesions) | `extract_lesions` | `extract_lesions_files` | One result per lesion, largest first |
 | Maps in memory | `extract` | `extract_files` | With `mode="voxel"`, one NumPy array per feature |
 | Maps on disk | `export` | `export_files` | `features.json` and float32 NIfTI maps under `maps/` |
 
 - **Geometry.** Files preserve the processed image grid. For arrays, pass `spacing` in millimeters in NumPy axis order. Omitted spacing defaults to 1 mm with a warning. Array exports use zero origin and identity direction.
 - **Precision.** Feature calculations use float32. In-memory maps default to float64 storage. Pass `map_dtype="float32"` to halve storage.
-- **Large studies.** Use [streaming batches](https://github.com/MedMLX/mlx-radiomics/blob/v1.4.0/docs/guide/python-api.md#streaming-voxel-batches) or [multi-case studies](https://github.com/MedMLX/mlx-radiomics/blob/v1.4.0/docs/guide/python-api.md#multi-case-studies). `extract_lazy` and `extract_lazy_files` read one map at a time ([guide](https://github.com/MedMLX/mlx-radiomics/blob/v1.4.0/docs/guide/python-api.md)).
+- **Large studies.** Use [streaming batches](https://github.com/MedMLX/mlx-radiomics/blob/v1.5.0/docs/guide/python-api.md#streaming-voxel-batches) or [multi-case studies](https://github.com/MedMLX/mlx-radiomics/blob/v1.5.0/docs/guide/python-api.md#multi-case-studies). `extract_lazy` and `extract_lazy_files` read one map at a time ([guide](https://github.com/MedMLX/mlx-radiomics/blob/v1.5.0/docs/guide/python-api.md)).
 
 ### Feature selection
 
@@ -88,7 +89,7 @@ from mlxradiomics import Settings, list_features
 settings = Settings(features=list_features("firstorder", "glcm"))
 ```
 
-The [catalog](https://github.com/MedMLX/mlx-radiomics/blob/v1.4.0/docs/guide/features.md#catalog) includes all 116 non-deprecated PyRadiomics features.
+The [catalog](https://github.com/MedMLX/mlx-radiomics/blob/v1.5.0/docs/guide/features.md#catalog) includes all 116 non-deprecated PyRadiomics features.
 Shape features require explicit selection.
 
 | Family | Count | Modes |
@@ -109,9 +110,9 @@ Shape features require explicit selection.
 
 ### Parameter files
 
-The [file runner](https://github.com/MedMLX/mlx-radiomics/blob/v1.4.0/docs/guide/runner.md) accepts PyRadiomics settings as a dictionary
+The [file runner](https://github.com/MedMLX/mlx-radiomics/blob/v1.5.0/docs/guide/runner.md) accepts PyRadiomics settings as a dictionary
 (`params`) or a YAML file (`params_path`). Supply one or the other.
-The [parameter guide](https://github.com/MedMLX/mlx-radiomics/blob/v1.4.0/docs/guide/parameters.md) lists supported filters and options.
+The [parameter guide](https://github.com/MedMLX/mlx-radiomics/blob/v1.5.0/docs/guide/parameters.md) lists supported filters and options.
 
 ```yaml
 setting:
@@ -124,7 +125,7 @@ featureClass:
   firstorder: [Mean, Entropy]
 ```
 
-[IBSI conventions](https://github.com/MedMLX/mlx-radiomics/blob/v1.4.0/docs/guide/python-api.md#conventions) apply by default, including
+[IBSI conventions](https://github.com/MedMLX/mlx-radiomics/blob/v1.5.0/docs/guide/python-api.md#conventions) apply by default, including
 when you load a PyRadiomics file. Unsupported keys, image types and per-image overrides
 raise `InvalidInputError`.
 
@@ -161,4 +162,4 @@ Use `describe_model` and `model_readiness` to check inputs, `run_model` to start
 
 ## License
 
-[Apache-2.0](https://github.com/MedMLX/mlx-radiomics/blob/v1.4.0/LICENSE). The [third-party notices](https://github.com/MedMLX/mlx-radiomics/blob/v1.4.0/THIRD_PARTY_NOTICES.md) include CC BY 4.0 attribution for adapted IBSI manifest definitions.
+[Apache-2.0](https://github.com/MedMLX/mlx-radiomics/blob/v1.5.0/LICENSE). The [third-party notices](https://github.com/MedMLX/mlx-radiomics/blob/v1.5.0/THIRD_PARTY_NOTICES.md) include CC BY 4.0 attribution for adapted IBSI manifest definitions.

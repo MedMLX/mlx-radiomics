@@ -41,6 +41,8 @@ if TYPE_CHECKING:
     from mlxradiomics.workflows.lazy import extract_lazy_files as extract_lazy_files
     from mlxradiomics.workflows.lesions import extract_lesions as extract_lesions
     from mlxradiomics.workflows.lesions import extract_lesions_files as extract_lesions_files
+    from mlxradiomics.workflows.regions import extract_regions as extract_regions
+    from mlxradiomics.workflows.regions import extract_regions_files as extract_regions_files
 
 __version__ = version("mlxradiomics")
 
@@ -66,6 +68,8 @@ __all__ = [
     "extract_lazy_files",
     "extract_lesions",
     "extract_lesions_files",
+    "extract_regions",
+    "extract_regions_files",
     "label_lesions",
     "list_features",
     "run",
@@ -88,6 +92,8 @@ _EXPORT_MODULES = {
     "extract_lazy_files": "workflows.lazy",
     "extract_lesions": "workflows.lesions",
     "extract_lesions_files": "workflows.lesions",
+    "extract_regions": "workflows.regions",
+    "extract_regions_files": "workflows.regions",
     "label_lesions": "imaging.lesions",
     "export": "workflows.exporting",
     "export_files": "workflows.exporting",

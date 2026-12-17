@@ -9,12 +9,12 @@ from __future__ import annotations
 
 import dataclasses
 import os
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from medmlx_core.declarations import ModelDeclaration
-from medmlx_core.errors import InvalidInputError
+from medmlx_core.errors import InvalidInputError, ModelExecutionError
 from medmlx_core.outputs import Artifact, artifact
 from medmlx_core.outputs import RunResult as _RunResult
 
@@ -22,8 +22,10 @@ from mlxradiomics.config.parameters import ExtractionParameters, load_params, pa
 from mlxradiomics.config.settings import Settings
 from mlxradiomics.config.spatial import ImageSettings
 from mlxradiomics.config.transforms import TransformSettings
+from mlxradiomics.config.validation import require_labels
 from mlxradiomics.contracts.types import (
     ImageGeometryPayload,
+    RegionReport,
     RunDetails,
 )
 from mlxradiomics.imaging.io import Volume
@@ -313,6 +315,8 @@ def extract_case(
         )
     except (ValueError, RuntimeError, OSError, EOFError) as error:
         raise InvalidInputError(str(error)) from error
+    except MemoryError as error:
+        raise ModelExecutionError(f"mlxradiomics extraction failed: {error}") from error
     processed = pair.image
     inputs = (
         source_image,
@@ -344,3 +348,90 @@ def extract_case(
         "artifacts": artifacts,
         "details": saved.details,
     }
+
+
+def extract_regions(
+    *,
+    image_path: str | os.PathLike[str],
+    mask_path: str | os.PathLike[str],
+    labels: Sequence[int],
+    params: Mapping[str, object] | None = None,
+    params_path: str | os.PathLike[str] | None = None,
+) -> dict[int, RegionReport]:
+    """Extract schema-2 ROI reports for several labels of one image and mask.
+
+    Reads the image and mask once, shares whole-image spatial preparation across labels,
+    and returns one strict JSON-safe schema-2 ROI report per label without writing
+    intermediate files. Each returned report matches the ``features.json`` written by an
+    independent single-label :func:`run` call for that label.
+
+    Args:
+        image_path: 2D/3D ``.nii``, ``.nii.gz``, or ``.nrrd``/``.nhdr`` image.
+        mask_path: Integer label mask aligned to ``image_path`` (or resampled/corrected
+            according to ``params`` / ``params_path``).
+        labels: Nonempty sequence of unique positive integer mask labels to extract.
+        params: Optional PyRadiomics-style parameter mapping. Mutually exclusive with
+            ``params_path``. Each requested label overrides ``setting.label``.
+        params_path: Optional YAML file holding the same parameter mapping.
+
+    Returns:
+        Mapping from each requested label (in caller order) to its schema-2 ROI report.
+
+    Raises:
+        InvalidInputError: Invalid labels, parameters, image/mask files, geometry or
+            missing/removed labels.
+        ModelExecutionError: Extraction itself failed, including ROI working-memory
+            refusals or non-scalar ROI outputs.
+    """
+    try:
+        selected = require_labels(labels)
+    except ValueError as error:
+        raise InvalidInputError(str(error)) from error
+    if params is not None and params_path is not None:
+        raise InvalidInputError("pass only one of params or params_path")
+
+    from mlxradiomics.imaging.spatial import LoadedCase, iter_prepared_pairs
+    from mlxradiomics.workflows.regions import extract_prepared_region
+    from mlxradiomics.workflows.reporting import roi_report
+
+    case = LoadedCase(Path(image_path).expanduser(), Path(mask_path).expanduser())
+    try:
+        dimension = case.dimension()
+    except (ValueError, RuntimeError, OSError, EOFError) as error:
+        raise InvalidInputError(str(error)) from error
+    parameters = _load_parameters(params, params_path, None, dimension)
+    try:
+        source, mask = case.volumes()
+        pairs = iter_prepared_pairs(
+            source, mask, selected,
+            settings=parameters.settings, image_settings=parameters.image_settings,
+        )
+    except (ValueError, RuntimeError, OSError, EOFError) as error:
+        raise InvalidInputError(str(error)) from error
+    except MemoryError as error:
+        raise ModelExecutionError(f"mlxradiomics extraction failed: {error}") from error
+
+    reports: dict[int, RegionReport] = {}
+    while True:
+        try:
+            label, pair = next(pairs)
+        except StopIteration:
+            break
+        except (ValueError, RuntimeError, OSError, EOFError) as error:
+            raise InvalidInputError(str(error)) from error
+        except MemoryError as error:
+            raise ModelExecutionError(f"mlxradiomics extraction failed: {error}") from error
+        label_settings = dataclasses.replace(parameters.settings, label=label)
+        try:
+            result = extract_prepared_region(
+                pair,
+                settings=label_settings,
+                image_settings=parameters.image_settings,
+                transforms=parameters.transforms,
+            )
+        except ValueError as error:
+            raise InvalidInputError(str(error)) from error
+        except (RuntimeError, ImportError, MemoryError) as error:
+            raise ModelExecutionError(f"mlxradiomics extraction failed: {error}") from error
+        reports[label] = roi_report(result.features, result.metadata)
+    return reports

@@ -43,6 +43,10 @@ with load_model() as model:
         )
 ```
 
+For multiple labels in one image and mask, {func}`mlxradiomics.medmlx.extract_regions`
+reads the files once, shares whole-image spatial preparation across labels, and returns
+one schema-2 ROI report per label without writing intermediate files.
+
 ## Arguments
 
 | Argument | Default | Meaning |

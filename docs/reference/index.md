@@ -26,6 +26,8 @@ modules
 .. autofunction:: export_files
 .. autofunction:: extract_lesions
 .. autofunction:: extract_lesions_files
+.. autofunction:: extract_regions
+.. autofunction:: extract_regions_files
 .. autofunction:: label_lesions
 ```
 

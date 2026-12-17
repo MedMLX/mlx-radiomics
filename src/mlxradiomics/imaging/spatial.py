@@ -12,6 +12,7 @@ interpolated float32 binary ROI mask binarized at a partial-volume threshold.
 
 from __future__ import annotations
 
+from collections.abc import Generator, Sequence
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from itertools import product
@@ -24,6 +25,7 @@ from numpy.typing import NDArray
 
 from mlxradiomics.config.settings import Settings
 from mlxradiomics.config.spatial import IbsiInterpolation, ImageSettings, Interpolator
+from mlxradiomics.config.validation import require_labels
 from mlxradiomics.contracts.types import (
     ImageGeometryPayload,
 )
@@ -352,32 +354,22 @@ def _edge_padded(image: sitk.Image) -> sitk.Image:
     return padded
 
 
-def _resample_ibsi(
-    image: sitk.Image, mask: sitk.Image, settings: IbsiInterpolation, label: int,
-    mask_extrapolation: str = "zero", spline_boundary: str = "nearest",
-) -> tuple[sitk.Image, sitk.Image]:
-    """Interpolate image and mask onto the centered IBSI grid.
+def _resample_ibsi_image(
+    image: sitk.Image, settings: IbsiInterpolation, spline_boundary: str = "nearest",
+) -> tuple[sitk.Image, sitk.ResampleImageFilter, NDArray[np.int64], NDArray[np.float64],
+           NDArray[np.float64]]:
+    """Interpolate the intensity image onto the centered IBSI grid and return the mask resampler.
 
     Intensities are rounded to the nearest integer before interpolation, as the reference
     data instructions require of converted NIfTI arrays, and rounded again afterwards, so
     the interpolated result is integer-valued as well. The intensity image uses
     ``settings.image_interpolator`` in float64; ``BSPLINE`` is SimpleITK's cubic B-spline
-    (order 3) with ITK's internal mirror boundary conditions. The requested label is
-    selected before interpolation, so other labels never blend into its occupancy.
-    Occupancy is interpolated linearly to float32, independently of the image
-    interpolator, before thresholding to exactly ``label`` or 0. Output voxel centers
-    beyond the outermost source voxel centers along any axis lie outside the sampled
-    domain. ``mask_extrapolation="zero"`` leaves them out of the mask (MIRP registers
-    masks with constant zero fill); ``"nearest"`` copies the nearest source occupancy,
-    which grows an ROI at the image border. The intensity image always uses the nearest
-    source intensity.
+    (order 3) with ITK's internal mirror boundary conditions (or edge padding for
+    ``spline_boundary="nearest"``). The returned resampler is already configured for linear
+    float32 mask occupancy on the exact same output grid.
     """
     import SimpleITK as sitk
 
-    if len(settings.spacing) != image.GetDimension():
-        raise ValueError("IBSI spacing must match the image dimension")
-    view = sitk.GetArrayViewFromImage(mask)
-    _require_interpolable_labels(mask)
     shape, spacing, origin = _ibsi_grid(image, settings.spacing)
     resampler = sitk.ResampleImageFilter()
     resampler.SetSize(shape.tolist())
@@ -405,10 +397,11 @@ def _resample_ibsi(
     if spline_boundary == "nearest" and settings.image_interpolator is Interpolator.BSPLINE:
         cast_source = _edge_padded(cast_source)
     resampled_image = resampler.Execute(cast_source)
-    # Interpolate occupancy, not label magnitude: the partial-volume threshold is a
-    # fraction of one voxel regardless of the selected positive integer label.
-    occupancy = sitk.GetImageFromArray((view == label).astype(np.float32))
-    occupancy.CopyInformation(mask)
+    values = sitk.GetArrayFromImage(resampled_image)
+    if settings.round_intensities:
+        values = round_intensities(values)
+    result_image = sitk.GetImageFromArray(values)
+    result_image.CopyInformation(resampled_image)
     # IBSI recommends full (32-bit) precision for ROI interpolation. Store occupancy in
     # that standard representation before thresholding: double-precision coordinate
     # roundoff must not exclude a mathematically half-covered voxel as 0.4999999999999999.
@@ -416,23 +409,36 @@ def _resample_ibsi(
     # BSPLINE image choice.
     resampler.SetInterpolator(sitk.sitkLinear)
     resampler.SetOutputPixelType(sitk.sitkFloat32)
+    return result_image, resampler, shape, spacing, origin
+
+
+def _resample_ibsi_mask(
+    mask: sitk.Image,
+    resampler: sitk.ResampleImageFilter,
+    settings: IbsiInterpolation,
+    label: int,
+    inside: NDArray[np.bool_] | None,
+) -> sitk.Image:
+    """Interpolate binary occupancy for ``label`` onto the IBSI grid and threshold it."""
+    import SimpleITK as sitk
+
+    view = sitk.GetArrayViewFromImage(mask)
+    # Interpolate occupancy, not label magnitude: the partial-volume threshold is a
+    # fraction of one voxel regardless of the selected positive integer label.
+    occupancy = sitk.GetImageFromArray((view == label).astype(np.float32))
+    occupancy.CopyInformation(mask)
     resampled_mask = resampler.Execute(occupancy)
-    values = sitk.GetArrayFromImage(resampled_image)
-    if settings.round_intensities:
-        values = round_intensities(values)
-    result_image = sitk.GetImageFromArray(values)
-    result_image.CopyInformation(resampled_image)
     interpolated_mask = cast(NDArray[np.float32], sitk.GetArrayFromImage(resampled_mask))
     binary = np.zeros(interpolated_mask.shape, dtype=view.dtype)
     # Compare in the occupancy's float32 representation. A float64 threshold would
     # exclude an exactly 0.7-covered voxel stored as float32 0.699999988, and NumPy would
     # pick that precision only for NumPy scalar thresholds, not for Python floats.
     binary[interpolated_mask >= np.float32(settings.mask_threshold)] = label
-    if mask_extrapolation == "zero":
-        binary[~_inside_source_centers(mask, shape, spacing, origin, image.GetDirection())] = 0
+    if inside is not None:
+        binary[~inside] = 0
     result_mask = sitk.GetImageFromArray(binary)
     result_mask.CopyInformation(resampled_mask)
-    return result_image, result_mask
+    return result_mask
 
 
 def load_image_pair(
@@ -471,19 +477,25 @@ def load_image_pair(
     return prepare_image_pair(source, labels, settings=settings, image_settings=image_settings)
 
 
-def prepare_image_pair(
-    source: Volume, labels: Volume, *, settings: Settings | None = None,
+def iter_prepared_pairs(
+    source: Volume,
+    labels: Volume,
+    region_labels: Sequence[int],
+    *,
+    settings: Settings | None = None,
     image_settings: ImageSettings | None = None,
-) -> ImagePair:
-    """Prepare one label from validated source volumes without modifying them.
+) -> Generator[tuple[int, ImagePair]]:
+    """Yield one prepared ``(label, ImagePair)`` per requested label, sharing whole-image work.
 
-    Every call independently normalizes, corrects/resamples and crops using its
-    label settings, exactly as ``load_image_pair`` does after reading the files.
+    Whole-image validation, normalization, non-resampled mask correction and IBSI image
+    interpolation run once for all labels. Label-dependent bounds checks, PyRadiomics
+    ROI crops/resampling and IBSI binary mask occupancy still run per label, matching
+    independent :func:`prepare_image_pair` calls exactly while keeping at most one
+    per-label resampled pair live at a time.
     """
-    import SimpleITK as sitk
-
+    selected = require_labels(region_labels)
     options, spatial = settings or Settings(), image_settings or ImageSettings()
-    options.validate(source.array.ndim)
+    replace(options, label=selected[0]).validate(source.array.ndim)
     validate_exact_float64(source.array)
     if options.normalize and spatial.ibsi_interpolation is not None and (
         spatial.ibsi_interpolation.round_intensities
@@ -498,42 +510,109 @@ def prepare_image_pair(
         "shape": source.array.shape, "spacing": source.spacing,
         "origin": source.origin, "direction": source.direction,
     }
-    if (
-        spatial.ibsi_interpolation is None
-        and spatial.resampled_spacing is None
-        and _coincident_grid(source, labels)
-    ):
-        # On exactly the same grid, every label voxel already lies in image bounds.
-        if not np.any(labels.array == options.label):
-            raise ValueError("selected label is absent from mask")
-        if options.normalize:
-            source = replace(source, array=normalize_values(source.array, options))
-        return ImagePair(source, labels, source_geometry)
 
-    image, mask = _itk(source), _itk(labels)
-    if image.GetDimension() != mask.GetDimension():
-        raise ValueError("image and mask dimensions must match")
-    bounds = _roi_bounds(image, mask, options.label)
-    if options.normalize:
-        normalized = sitk.GetImageFromArray(normalize_values(source.array, options))
-        normalized.CopyInformation(image)
-        image = normalized
-    if spatial.ibsi_interpolation is not None:
-        image, mask = _resample_ibsi(
-            image, mask, spatial.ibsi_interpolation, options.label, options.mask_extrapolation,
-            options.spline_boundary,
+    def _pairs() -> Generator[tuple[int, ImagePair]]:
+        if (
+            spatial.ibsi_interpolation is None
+            and spatial.resampled_spacing is None
+            and _coincident_grid(source, labels)
+        ):
+            # On exactly the same grid, every label voxel already lies in image bounds.
+            # Validate each label in caller order and normalize the whole image at most once.
+            shared_pair: ImagePair | None = None
+            for label in selected:
+                if not np.any(labels.array == label):
+                    raise ValueError("selected label is absent from mask")
+                if shared_pair is None:
+                    prepared = (
+                        replace(source, array=normalize_values(source.array, options))
+                        if options.normalize else source
+                    )
+                    shared_pair = ImagePair(prepared, labels, source_geometry)
+                yield label, shared_pair
+            return
+
+        import SimpleITK as sitk
+
+        image, mask = _itk(source), _itk(labels)
+        if image.GetDimension() != mask.GetDimension():
+            raise ValueError("image and mask dimensions must match")
+        normalized_image: sitk.Image | None = None
+        ibsi_state: tuple[
+            Volume, sitk.ResampleImageFilter, NDArray[np.bool_] | None,
+        ] | None = None
+        corrected_pair: ImagePair | None = None
+        for label in selected:
+            bounds = _roi_bounds(image, mask, label)
+            if options.normalize and normalized_image is None:
+                normalized = sitk.GetImageFromArray(normalize_values(source.array, options))
+                normalized.CopyInformation(image)
+                normalized_image = normalized
+                image = normalized_image
+            if spatial.ibsi_interpolation is not None:
+                ibsi = spatial.ibsi_interpolation
+                if ibsi_state is None:
+                    if len(ibsi.spacing) != image.GetDimension():
+                        raise ValueError("IBSI spacing must match the image dimension")
+                    _require_interpolable_labels(mask)
+                    resampled_image, resampler, shape, spacing, origin = _resample_ibsi_image(
+                        image, ibsi, options.spline_boundary,
+                    )
+                    inside = (
+                        _inside_source_centers(mask, shape, spacing, origin, image.GetDirection())
+                        if options.mask_extrapolation == "zero" else None
+                    )
+                    ibsi_state = (_volume(resampled_image), resampler, inside)
+                image_volume, resampler, inside = ibsi_state
+                resampled_mask = _resample_ibsi_mask(mask, resampler, ibsi, label, inside)
+                if not np.any(sitk.GetArrayViewFromImage(resampled_mask) == label):
+                    raise ValueError("spatial preprocessing removed the selected label")
+                yield label, ImagePair(image_volume, _volume(resampled_mask), source_geometry)
+            elif spatial.resampled_spacing is not None:
+                resampled_image, resampled_mask = _resample(
+                    image, mask, spatial, label, bounds,
+                )
+                if not np.any(sitk.GetArrayViewFromImage(resampled_mask) == label):
+                    raise ValueError("spatial preprocessing removed the selected label")
+                yield label, ImagePair(
+                    _volume(resampled_image), _volume(resampled_mask), source_geometry,
+                )
+            else:
+                if corrected_pair is None:
+                    if not _same_geometry(image, mask):
+                        if not spatial.correct_mask:
+                            raise ValueError(
+                                "geometry mismatch; explicitly enable mask correction "
+                                "(correct_mask; correctMask in a parameter file) or resampling"
+                            )
+                        corrected_mask = _correct_mask(image, mask)
+                    else:
+                        mask.CopyInformation(image)
+                        corrected_mask = mask
+                    corrected_pair = ImagePair(
+                        _volume(image), _volume(corrected_mask), source_geometry,
+                    )
+                if not np.any(corrected_pair.mask.array == label):
+                    raise ValueError("spatial preprocessing removed the selected label")
+                yield label, corrected_pair
+
+    return _pairs()
+
+
+def prepare_image_pair(
+    source: Volume, labels: Volume, *, settings: Settings | None = None,
+    image_settings: ImageSettings | None = None,
+) -> ImagePair:
+    """Prepare one label from validated source volumes without modifying them.
+
+    Every call independently normalizes, corrects/resamples and crops using its
+    label settings, exactly as ``load_image_pair`` does after reading the files.
+    """
+    options = settings or Settings()
+    options.validate(source.array.ndim)
+    _, pair = next(
+        iter_prepared_pairs(
+            source, labels, (options.label,), settings=options, image_settings=image_settings,
         )
-    elif spatial.resampled_spacing is not None:
-        image, mask = _resample(image, mask, spatial, options.label, bounds)
-    elif not _same_geometry(image, mask):
-        if not spatial.correct_mask:
-            raise ValueError(
-                "geometry mismatch; explicitly enable mask correction (correct_mask; "
-                "correctMask in a parameter file) or resampling"
-            )
-        mask = _correct_mask(image, mask)
-    else:
-        mask.CopyInformation(image)
-    if not np.any(sitk.GetArrayViewFromImage(mask) == options.label):
-        raise ValueError("spatial preprocessing removed the selected label")
-    return ImagePair(_volume(image), _volume(mask), source_geometry)
+    )
+    return pair

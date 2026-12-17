@@ -4,7 +4,7 @@ YAML and JSON booleans are ints in Python, so every numeric check rejects ``bool
 explicitly. Each helper raises ``ValueError`` naming the offending key.
 """
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import cast
 
 
@@ -57,3 +57,15 @@ def require_float_tuple(value: object, key: str) -> tuple[float, ...]:
     if not items or any(isinstance(v, bool) or not isinstance(v, int | float) for v in items):
         raise ValueError(f"setting '{key}' must be a list of numbers")
     return tuple(float(cast(int | float, v)) for v in items)
+
+
+def require_labels(value: object) -> tuple[int, ...]:
+    """Return a nonempty tuple of unique positive integer mask labels."""
+    if isinstance(value, str | bytes) or not isinstance(value, Sequence):
+        raise ValueError("labels must be a nonempty sequence of positive integers")
+    labels = tuple(cast(Sequence[object], value))
+    if not labels or any(type(label) is not int or label <= 0 for label in labels):
+        raise ValueError("labels must be a nonempty sequence of positive integers")
+    if len(set(labels)) != len(labels):
+        raise ValueError("labels must be unique")
+    return cast(tuple[int, ...], labels)
