@@ -114,7 +114,7 @@ def _require_volume_path(path: str | Path) -> Path:
     source = Path(path)
     if not source.is_file():
         raise ValueError(f"missing input volume: {source}")
-    if not source.name.endswith(_VOLUME_SUFFIXES):
+    if not source.name.lower().endswith(_VOLUME_SUFFIXES):
         raise ValueError(f"expected a {'/'.join(_VOLUME_SUFFIXES)} file: {source}")
     return source
 
@@ -126,7 +126,9 @@ def _require_single_file_nifti(source: Path) -> bool:
     SimpleITK reads header bytes as voxels for these names, so they must
     be converted to a single-file image or a supported NRRD before extraction.
     """
-    with gzip.open(source, "rb") if source.name.endswith(".gz") else source.open("rb") as stream:
+    with (
+        gzip.open(source, "rb") if source.name.lower().endswith(".gz") else source.open("rb")
+    ) as stream:
         header = stream.read(348)
     magic1, magic2 = header[344:348], header[4:8]
     little = header[:4] == b"\x5c\x01\0\0"
@@ -163,7 +165,7 @@ def _read(path: str | Path, *, integer: bool) -> Volume:
 
     source = _require_volume_path(path)
     direct = None
-    if source.name.endswith((".nii", ".nii.gz")):
+    if source.name.lower().endswith((".nii", ".nii.gz")):
         plain = _require_single_file_nifti(source)
         reader = _image_information(source)
         pixels = _validate_nifti_storage(source, values=not integer, reader=reader, plain=plain)
@@ -249,7 +251,7 @@ def _validate_nifti_storage(
     import SimpleITK as sitk
     from nibabel.arrayproxy import ArrayProxy
 
-    compressed = source.name.endswith(".gz")
+    compressed = source.name.lower().endswith(".gz")
     try:
         proxy = cast(_NiftiReader, nib).load(source.as_posix()).dataobj
         size = prod(proxy.shape)
@@ -333,7 +335,7 @@ def read_image_dimension(path: str | Path) -> int:
     validation still belongs to ``read_image`` when spatial preprocessing loads pixels.
     """
     source = _require_volume_path(path)
-    if source.name.endswith((".nii", ".nii.gz")):
+    if source.name.lower().endswith((".nii", ".nii.gz")):
         _require_single_file_nifti(source)
     return _image_information(source).GetDimension()
 
@@ -375,7 +377,7 @@ def has_detached_data(source: Path) -> bool:
     """
     try:
         with (
-            gzip.open(source, "rb") if source.name.endswith(".gz") else source.open("rb")
+            gzip.open(source, "rb") if source.name.lower().endswith(".gz") else source.open("rb")
         ) as header:
             prefix = header.read(348)
             if prefix.startswith(b"NRRD"):
@@ -474,7 +476,7 @@ def write_feature_map(
         raise ValueError("feature map shape must match the reference volume")
     destination = Path(path)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    if destination.name.endswith((".nii", ".nii.gz")):
+    if destination.name.lower().endswith((".nii", ".nii.gz")):
         import nibabel as nib
 
         ndim = array.ndim
@@ -490,7 +492,7 @@ def write_feature_map(
         image.set_sform(affine, code=1)
         image.header.set_xyzt_units("mm")
         image.header.set_slope_inter(1.0, 0.0)
-        if not destination.name.endswith(".gz"):
+        if not destination.name.lower().endswith(".gz"):
             writer.save(image, str(destination))
             return
         from isal.igzip import IGzipFile

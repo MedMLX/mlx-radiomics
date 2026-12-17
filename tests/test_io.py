@@ -514,7 +514,7 @@ def test_file_masks_preserve_uint64_label_values(tmp_path: Path, suffix: str, la
     np.testing.assert_array_equal(read_mask(path).array, labels)
 
 
-@pytest.mark.parametrize("suffix", [".nrrd", ".nii", ".nii.gz"])
+@pytest.mark.parametrize("suffix", [".nrrd", ".nii", ".nii.gz", ".NII", ".NII.GZ"])
 @pytest.mark.parametrize("nonfinite", [float("nan"), float("inf"), -float("inf")])
 def test_file_reader_rejects_nonfinite_source_voxels(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, suffix: str, nonfinite: float,
@@ -522,7 +522,10 @@ def test_file_reader_rejects_nonfinite_source_voxels(
     values, _, _ = hcc_crop(np.s_[105:110, 215:221, 64])
     values[-1, -1] = nonfinite
     path = tmp_path / f"nonfinite{suffix}"
-    sitk.WriteImage(sitk.GetImageFromArray(values), path)
+    staging = path.with_name(path.name.lower())
+    sitk.WriteImage(sitk.GetImageFromArray(values), staging)
+    if staging != path:
+        staging.rename(path)
     monkeypatch.setattr("mlxradiomics.imaging.io._NIFTI_VALIDATION_BYTES", 16)
     with pytest.raises(ValueError, match="non-finite"):
         read_image(path)
@@ -532,7 +535,9 @@ def test_file_reader_rejects_nonfinite_source_voxels(
     "suffix,damage,message",
     [
         (".nii", "cut", "bytes its header declares"),
+        (".NII", "cut", "bytes its header declares"),
         (".nii.gz", "cut", "damaged gzip stream"),
+        (".NII.GZ", "cut", "damaged gzip stream"),
         (".nii.gz", "overwrite", "damaged gzip stream"),
     ],
 )
@@ -550,7 +555,10 @@ def test_file_readers_reject_incomplete_or_damaged_nifti(
         cases.append(("mask", sitk.GetImageFromArray(labels), read_mask))
     for name, source, reader in cases:
         path = tmp_path / f"{name}{suffix}"
-        sitk.WriteImage(source, path)
+        staging = path.with_name(path.name.lower())
+        sitk.WriteImage(source, staging)
+        if staging != path:
+            staging.rename(path)
         data = bytearray(path.read_bytes())
         if damage == "cut":
             del data[len(data) * 3 // 4:]
@@ -1023,3 +1031,33 @@ def test_ibsi_bspline_nearest_boundary_matches_scipy_map_coordinates(tmp_path: P
     np.testing.assert_array_equal(
         load("nearest", Interpolator.LINEAR), load("mirror", Interpolator.LINEAR),
     )
+
+
+@pytest.mark.parametrize("suffix", [".NII", ".NII.GZ"])
+def test_uppercase_nifti_suffixes_validate_and_roundtrip(tmp_path: Path, suffix: str) -> None:
+    from mlxradiomics.imaging.io import has_detached_data, write_feature_map
+
+    image, mask = _fixture()
+    image_path = tmp_path / f"IMAGE{suffix}"
+    mask_path = tmp_path / f"MASK{suffix}"
+    staging_img = tmp_path / f"image{suffix.lower()}"
+    staging_mask = tmp_path / f"mask{suffix.lower()}"
+    sitk.WriteImage(image, staging_img)
+    sitk.WriteImage(mask, staging_mask)
+    staging_img.rename(image_path)
+    staging_mask.rename(mask_path)
+    assert has_detached_data(image_path) is False
+    loaded_image = read_image(image_path)
+    loaded_mask = read_mask(mask_path)
+    map_path = tmp_path / f"MAP{suffix}"
+    write_feature_map(
+        map_path, np.asarray(loaded_image.array, dtype=np.float32), reference=loaded_image,
+    )
+    roundtrip = read_image(map_path)
+    np.testing.assert_allclose(
+        np.asarray(roundtrip.array, dtype=np.float32),
+        np.asarray(loaded_image.array, dtype=np.float32),
+        rtol=0,
+        atol=1e-5,
+    )
+    np.testing.assert_array_equal(loaded_mask.array, sitk.GetArrayFromImage(mask))
