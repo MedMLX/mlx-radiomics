@@ -507,3 +507,20 @@ def test_invalid_filter_dimension_is_an_input_error(tmp_path: Path) -> None:
                     "featureClass": {"firstorder": ["Mean"]}},
         )
     assert not (tmp_path / "out" / "features.json").exists()
+
+
+def test_discovery_import_defers_mlx() -> None:
+    """Importing the MedMLX declaration never imports MLX or initializes Metal."""
+    probe = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys, mlxradiomics.medmlx as m; "
+            "assert m.MODEL['id'] == 'mlxradiomics'; "
+            "assert 'mlx' not in sys.modules",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert probe.returncode == 0, probe.stderr

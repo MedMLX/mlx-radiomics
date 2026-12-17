@@ -11,6 +11,7 @@ import dataclasses
 import os
 from collections.abc import Mapping
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from medmlx_core.declarations import ModelDeclaration
 from medmlx_core.errors import InvalidInputError
@@ -26,8 +27,9 @@ from mlxradiomics.contracts.types import (
     RunDetails,
 )
 from mlxradiomics.imaging.io import Volume
-from mlxradiomics.imaging.spatial import LoadedCase, prepare_image_pair
-from mlxradiomics.workflows.reporting import publish_report
+
+if TYPE_CHECKING:
+    from mlxradiomics.imaging.spatial import LoadedCase
 
 # Registered through the ``medmlx.models`` entry point in pyproject.toml; MedMLX
 # calls ``run`` with an image path, mask path and output directory.
@@ -188,6 +190,8 @@ def run(
         ModelExecutionError: Extraction itself failed, including when a selected ROI count
             buffer exceeds the working-memory budget or a host allocation fails.
     """
+    from mlxradiomics.imaging.spatial import LoadedCase
+
     return extract_case(
         LoadedCase(Path(image_path).expanduser(), Path(mask_path).expanduser()),
         output_dir=output_dir, params=params, params_path=params_path, label=label,
@@ -299,6 +303,9 @@ def extract_case(
     parameters = _load_parameters(params, params_path, label, dimension)
     settings = parameters.settings
     transforms = parameters.transforms
+    from mlxradiomics.imaging.spatial import prepare_image_pair
+    from mlxradiomics.workflows.reporting import publish_report
+
     try:
         pair = prepare_image_pair(
             *case.volumes(), settings=settings,
