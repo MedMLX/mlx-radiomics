@@ -55,19 +55,25 @@ they perform:
 | `voxel/` | Batch scheduling/extraction, neighborhood gathering, fused GLCM/texture kernels and bounded map storage |
 | `viz/` | CPU display composition and Matplotlib feature-map figure export |
 
-Start at `mlxradiomics.extract` for array inputs or `mlxradiomics.extract_files`
-for file inputs. Both are implemented in `workflows/extraction.py`, which calls
-`workflows/engine.py` for original-image admission, then `workflows/roi.py` or
-`voxel/extraction.py` for computation. `workflows/derived.py` owns derived-image
-sampling and source-precision preparation. Both Python export and the MedMLX
-adapter use `workflows/reporting.py` for map streaming and atomic report writing.
-Follow the selected feature family from there. Shared numerical primitives live in
-`numerics/`; family-specific kernels stay beside their formulas.
-`contracts/results.py` defines the common extraction and map-export results.
-The docs build reads the [IBSI manifest](../docs/ibsi-features.json). The mesh table is beside
-`features/geometry/mesh.py`. The wavelet table lives in `imaging/` and is read by
-the host-only `config/wavelets.py`. `contracts/metadata.py` keeps the serialized
-report fields stable independently of the Python configuration structure.
+Where to start reading:
+
+- **Entry points:** `mlxradiomics.extract` (arrays) and
+  `mlxradiomics.extract_files` (files), both in `workflows/extraction.py`.
+- **Flow:** `workflows/engine.py` admits the original image, then
+  `workflows/roi.py` or `voxel/extraction.py` computes. Follow the selected
+  feature family from there.
+- **Derived images:** `workflows/derived.py` owns derived-image sampling and
+  source-precision preparation.
+- **Reports:** Python export and the MedMLX adapter both use
+  `workflows/reporting.py` for map streaming and atomic report writing.
+- **Results:** `contracts/results.py` defines the common extraction and
+  map-export results. `contracts/metadata.py` keeps the serialized report
+  fields stable independently of the Python configuration structure.
+- **Numerics:** shared primitives live in `numerics/`. Family-specific kernels
+  stay beside their formulas.
+- **Data tables:** the docs build reads the [IBSI manifest](../docs/ibsi-features.json).
+  The mesh table is beside `features/geometry/mesh.py`. The wavelet table lives
+  in `imaging/` and is read by the host-only `config/wavelets.py`.
 
 All imports are absolute. Ruff enforces this with `TID252` and
 `ban-relative-imports = "all"`.

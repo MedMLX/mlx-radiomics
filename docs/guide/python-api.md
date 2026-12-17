@@ -47,17 +47,28 @@ saved.maps["original_firstorder_Mean"]  # pathlib.Path to a float32 NIfTI
 saved.metadata["settings"]              # effective extraction settings
 ```
 
-Extraction returns `.features` and `.metadata`. Exports return `.report`, `.maps`
-and `.metadata`. Effective transforms are in `.metadata["transforms"]`. `mode`
-selects the value type for static type checkers as well as at runtime. In-memory
-maps are float64 NumPy arrays holding float32 results, zero outside the ROI.
-Pass `map_dtype="float32"` to `extract` or `extract_files` to retain float32 maps
-using half the storage, with the same values, special values and background.
-Feature arithmetic uses float32 on Metal, and binning uses float64 on the host.
-Undefined values are NaN, and float32 overflow yields infinity. Ill-conditioned
-calculations raise a precision error when float32 cannot resolve the result.
-Saved NIfTI maps are float32. Read them with NiBabel to preserve stored NaNs.
-Use export or streaming for large images instead of retaining all maps.
+Return values and value types:
+
+- **Fields:** extraction returns `.features` and `.metadata`. Exports return
+  `.report`, `.maps` and `.metadata`. Effective transforms are in
+  `.metadata["transforms"]`.
+- **`mode`:** selects the value type for static type checkers as well as at
+  runtime.
+- **In-memory maps:** float64 NumPy arrays holding float32 results, zero
+  outside the ROI. Pass `map_dtype="float32"` to `extract` or `extract_files`
+  to retain float32 maps in half the storage, with the same values, special
+  values and background.
+- **Saved maps:** float32 NIfTI. Read them with NiBabel to preserve stored
+  NaNs.
+- **Large images:** use export or streaming instead of retaining all maps.
+
+Arithmetic and special values:
+
+- Feature arithmetic uses float32 on Metal, and binning uses float64 on the
+  host.
+- Undefined values are NaN, and float32 overflow yields infinity.
+- Ill-conditioned calculations raise a precision error when float32 cannot
+  resolve the result.
 
 ## Geometry
 

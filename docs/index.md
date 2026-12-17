@@ -4,9 +4,9 @@ Extract radiomics features and voxel maps on the Apple Silicon GPU with native
 [MLX](https://github.com/ml-explore/mlx).
 
 ```{figure} feature-maps.png
-:alt: A lung CT slice with a tumour ROI, and six radiomics voxel maps computed inside it
+:alt: A lung CT slice with a tumor ROI, and six radiomics voxel maps computed inside it
 
-A lung tumour on CT (NSCLC-Radiomics LUNG1-023) and six of its feature maps,
+A lung tumor on CT (NSCLC-Radiomics LUNG1-023) and six of its feature maps,
 computed with `extract(..., mode="voxel")` and a kernel radius of 2. Each panel is
 titled with its feature key.
 ```
