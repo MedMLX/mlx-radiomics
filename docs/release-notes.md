@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 1.5.1
+
+Fixes slow maximum-diameter shape features on large ROIs.
+
+### Fixes
+- **Maximum diameters of large ROIs no longer compare every pair of mesh vertices.** Meshes with more than 524,288 vertices, such as scattered threshold masks, whole-body segments or large organs at fine spacing, fell back to an exhaustive pairwise search whose time grows with the square of the vertex count. They now search the convex hull, as smaller meshes do. On a 3.9-million-vertex fat threshold of a chest CT, the four maximum diameters took 2.3 s instead of 92 s on an M5 Max, with identical values.
+
 ## 1.5.0
 
 Adds multi-region ROI extraction with shared image preparation, adds Python 3.14 support, and keeps MedMLX model discovery from initializing Metal.
