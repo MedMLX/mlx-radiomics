@@ -19,12 +19,16 @@ from radiomics_reference.real_images import hcc_crop, hcc_resampled
 
 from mlxradiomics import Settings, extract
 from mlxradiomics.config.settings import SHAPE, SHAPE2D, EllipsoidArea
-from mlxradiomics.features.geometry.diameters import diameter_maxima
+from mlxradiomics.features.geometry.diameters import (
+    _all_pairs,  # pyright: ignore[reportPrivateUsage]
+    diameter_maxima,
+)
 from mlxradiomics.features.geometry.ellipsoids import (
     ellipsoid_area_ibsi_series,
     ellipsoid_area_normalized,
 )
 from mlxradiomics.features.geometry.mesh import mesh_geometry
+from mlxradiomics.numerics.runtime import mx
 
 MESH_FEATURES = (
     "MeshVolume", "VoxelVolume", "SurfaceArea", "SurfaceVolumeRatio", "Sphericity",
@@ -74,14 +78,39 @@ def test_large_mesh_diameters_equal_the_exhaustive_pair_search() -> None:
     mask = liver.astype(np.bool_)
     spacing = (0.859375, 0.859375, 2.5)
     vertices = mesh_geometry(mask, spacing, 64).vertices
-    # The smaller scratch budget rules out holding the hull-search intermediates.
-    exhaustive = np.asarray(diameter_maxima(vertices, spacing, 1, 3), dtype=np.float32)
+    exhaustive = np.asarray(
+        _all_pairs(vertices, [mx.array(spacing, dtype=mx.float32)], 64, 3),
+        dtype=np.float32,
+    )
     names = ("Maximum2DDiameterSlice", "Maximum2DDiameterColumn", "Maximum2DDiameterRow",
              "Maximum3DDiameter")
     computed = convention_shape_statistics("ibsi", mask, spacing, names)
     pruned = np.concatenate([np.asarray(computed[f"shape_{name}"], dtype=np.float32)
                              for name in names])
     assert np.array_equal(pruned.view(np.uint32), exhaustive.view(np.uint32))
+
+
+def test_meshes_above_the_scratch_budget_still_search_only_the_hull(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Meshes above 524,288 vertices (64 MiB at 128 bytes each) once fell back to every
+    # vertex pair: a 3.9-million-vertex fat threshold took 92 s instead of 1.7 s.
+    count = 64 * 1024**2 // 128 + 1
+    rng = np.random.default_rng(11)
+    points = mx.array(rng.integers(0, 400, (count, 3)).astype(np.float32) / 2)
+    searched: list[int] = []
+
+    def recorded(
+        vertices: mx.array, spacing: list[mx.array], scratch_mib: int, ndim: int,
+    ) -> mx.array:
+        searched.append(vertices.shape[0])
+        return _all_pairs(vertices, spacing, scratch_mib, ndim)
+
+    monkeypatch.setattr(
+        "mlxradiomics.features.geometry.diameters._all_pairs", recorded,
+    )
+    diameter_maxima(points, (0.8, 0.8, 2.5), 64, 3)
+    assert searched and max(searched) < count // 100
 
 
 @pytest.mark.parametrize("separation", [128, 512, 1024])
