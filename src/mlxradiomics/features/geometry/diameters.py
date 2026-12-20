@@ -301,12 +301,13 @@ def _search_maxima(
 
     Distance from a fixed point is convex, so an overall diameter is attained
     by hull vertices. Plane diameters need their own vertices and group by
-    equal grid coordinates. Small or scratch-limited meshes use all pairs.
+    equal grid coordinates. Small meshes use all pairs.
     """
     count = vertices.shape[0]
-    # Bound host hull and plane-ordering work. Small meshes already fit in a
-    # short all-pairs dispatch, avoiding a host topology pass.
-    if count < 8192 or count * 128 > scratch_mib * 1024**2:
+    # Small meshes already fit in a short all-pairs dispatch, avoiding a host
+    # topology pass. Every larger mesh takes the hull path: its host work grows
+    # linearly with the vertex count, while all pairs grow quadratically.
+    if count < 8192:
         return _all_pairs(vertices, spacing, scratch_mib, ndim)
 
     coordinates = np.asarray(vertices, dtype=np.float64)
