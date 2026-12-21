@@ -307,10 +307,7 @@ def extract(
                         )
                     if derived is None:
                         assert prepared_input is not None
-                        if data.image.size >= 2**30:
-                            # The engine checks the array it receives, which is now the
-                            # window; keep its refusal of an oversized source.
-                            raise ValueError("image exceeds supported integer indexing/count range")
+                        # The engine checks the window it receives against the int32 range.
                         # ROI mode reads only the derived-image window, which holds every
                         # sampled and morphology voxel padded by the neighbor and peak
                         # reach. Discretizing only that window gives the same features as

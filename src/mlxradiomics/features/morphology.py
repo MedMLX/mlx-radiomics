@@ -10,8 +10,9 @@ All feature arithmetic runs on MLX arrays. Host NumPy work is limited to selecti
 voxels, translating integer coordinates, and centering and scaling source intensities
 before they are uploaded as float32. Moran's I and Geary's C evaluate every unordered
 pair once in a tiled Metal kernel without storing a pair matrix. Row outputs are bounded by
-``scratch_mib``; the quadratic pass runs only when selected and is refused above
-:data:`MAX_PAIRWISE_VOXELS` intensity-mask voxels.
+``scratch_mib``, so memory does not grow with the ROI. The pass is exact and has no voxel
+cap, but its time is quadratic (about ``N**2 / 2`` pairs for ``N`` intensity-mask voxels)
+and it runs only when Moran's I or Geary's C is selected.
 """
 
 from collections.abc import Collection
@@ -39,27 +40,6 @@ INTENSITY_MORPHOLOGY = (
     "GearysC",
 )
 _SUPPORTED = frozenset(INTENSITY_MORPHOLOGY)
-# Moran's I and Geary's C sum over every voxel pair. Blocking bounds memory but
-# not time: 2**20 voxels are about 5.5e11 distinct pairs. Larger ROIs are
-# refused before any feature work starts.
-MAX_PAIRWISE_VOXELS = 2**20
-
-
-def require_pairwise_admission(features: Collection[str], voxels: int) -> None:
-    """Refuse Moran's I or Geary's C when the intensity mask exceeds the pair budget.
-
-    ``features`` are bare shape names; ``voxels`` counts the intensity mask after
-    resegmentation. Raises ``ValueError`` naming the count and the limit.
-    """
-    selected = sorted(set(features) & {"MoransI", "GearysC"})
-    if selected and voxels > MAX_PAIRWISE_VOXELS:
-        raise ValueError(
-            f"{' and '.join(selected)} require quadratic work for {voxels:,} ROI voxels, above the "
-            f"{MAX_PAIRWISE_VOXELS:,}-voxel limit for quadratic spatial autocorrelation; "
-            "deselect them or use a smaller or coarser ROI"
-        )
-
-
 @dataclass
 class _IntensitySource:
     """Reuse sampled intensities and coordinates within one morphology invocation."""
@@ -298,8 +278,9 @@ def _pair_kernel(scaled: bool, lookup: bool, linear: bool) -> MetalKernel:
         header=TWO_SUM_ADD_METAL_HEADER + """
             inline void add_weight(thread float &s, thread float &c, float x) {
                 // Lookup weights lie between 1/(sqrt(3)*2^31) and 2^63. A row has
-                // at most 2^20 terms, so neither the sum overflows nor a nonzero
-                // rounding residual flushes. Magnitude-ordered FastTwoSum is exact.
+                // fewer than 2^31 terms, so the sum stays below 2^94 and no nonzero
+                // rounding residual (at least 2^-56) flushes. Magnitude-ordered
+                // FastTwoSum is exact.
                 float t = s + x;
                 c += min(s,x) - (t - max(s,x));
                 s = t;
@@ -513,8 +494,7 @@ def morphology_statistics(
 
     Raises:
         ValueError: If shapes, dimensions, spacing, or feature names are invalid, a
-            required mask is empty, or Moran's I or Geary's C is requested for more than
-            :data:`MAX_PAIRWISE_VOXELS` intensity-mask voxels.
+            required mask is empty.
         RuntimeError: If intensity sources or a computed center-of-mass shift cannot be
             resolved, or the shift exceeds or underflows float32.
     """
@@ -526,7 +506,6 @@ def morphology_statistics(
         )
     if not requested:
         return {}
-    require_pairwise_admission(requested, int(np.count_nonzero(intensity_mask)))
     image_array = np.asarray(image)
     if image_array.shape != intensity_mask.shape or image_array.shape != morphology_mask.shape:
         raise ValueError("image and both masks must have the same shape")
