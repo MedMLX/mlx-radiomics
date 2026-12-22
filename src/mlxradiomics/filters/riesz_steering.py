@@ -57,7 +57,7 @@ from math import ceil, factorial, isfinite, pi, sqrt
 import numpy as np
 from numpy.typing import NDArray
 
-from mlxradiomics.config.filtering import MAX_STEERING_ORDER, FilterPadding
+from mlxradiomics.config.filtering import FilterPadding
 from mlxradiomics.filters.convolution import pad_image
 from mlxradiomics.numerics.runtime import mx
 
@@ -199,48 +199,6 @@ def _steering(rotations: mx.array, plan: _SteeringPlan) -> mx.array:
         for term in terms[1:]:
             polynomials = polynomials + term
     return polynomials[..., :count] * mx.array(plan.factors)
-
-
-def steering_matrices(rotations: mx.array, order: int) -> mx.array:
-    """Steering matrices that rotate the order-``order`` Riesz bank onto ``U``.
-
-    Entry ``(n, m)`` multiplies component ``m`` of the axis-aligned bank to give
-    component ``n`` of the bank steered by ``U``, following Eq. steeringMatrix3D
-    with ``U = (u_1, ..., u_D)^T``. The manual formula is evaluated as the
-    multinomial expansion of ``(U nu)^n`` over the monomials of ``nu`` and then
-    rescaled by ``sqrt(m! / n!)``, which is algebraically identical and avoids
-    enumerating the nested partition sums explicitly. Steering is a group
-    representation: ``S(U_1 U_2) = S(U_1) S(U_2)`` and ``S(U) S(U)^T`` is the
-    identity, so for order one the matrix is ``U`` itself.
-
-    Args:
-        rotations: Float32 array ``(..., D, D)`` whose rows ``u_1..u_D`` form the
-            new analysis directions. Orthogonality is assumed, as produced by
-            :func:`structure_tensor_rotations`; it is not re-verified per voxel.
-        order: Riesz order ``L >= 1``.
-
-    Returns:
-        Float32 array ``(..., K, K)`` with ``K = binom(L + D - 1, D - 1)``, rows
-        and columns in :func:`riesz_multi_indices` order.
-
-    Raises:
-        ValueError: If ``order`` is below one or above :data:`MAX_STEERING_ORDER`, or
-            ``rotations`` is not a batch of 2x2 or 3x3 matrices.
-    """
-    if order < 1:
-        raise ValueError("steering matrices require a Riesz order of at least one")
-    if order > MAX_STEERING_ORDER:
-        raise ValueError(
-            f"Riesz steering is qualified up to order {MAX_STEERING_ORDER}; order {order} "
-            "is numerically unstable in float32"
-        )
-    if (
-        rotations.ndim < 2
-        or rotations.shape[-1] != rotations.shape[-2]
-        or rotations.shape[-1] not in (2, 3)
-    ):
-        raise ValueError("steering matrices require batches of 2x2 or 3x3 rotation matrices")
-    return _steering(rotations, _steering_plan(rotations.shape[-1], order))
 
 
 def _gaussian_taps(sigma_mm: float, spacing_mm: float) -> NDArray[np.float32]:
