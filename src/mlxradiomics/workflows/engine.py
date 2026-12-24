@@ -25,7 +25,6 @@ from mlxradiomics.contracts.types import (
 from mlxradiomics.contracts.validity import empty_validity
 from mlxradiomics.features.aggregation import resolved_aggregations
 from mlxradiomics.features.ivh import prepare_ivh
-from mlxradiomics.features.morphology import require_pairwise_admission
 from mlxradiomics.imaging.preprocessing import (
     PreparedInput,
     discretize_prepared,
@@ -104,9 +103,9 @@ def extract(
             ``max_gray_levels``, voxel mode has fewer than two ROI voxels or a neighborhood
             larger than ``scratch_mib``, shape features are requested in voxel mode or
             ``shape`` on a non-3-D mask, ``shape2D`` lacks a single-slice ROI, or the image
-            has 2**30 or more voxels, ``voxel_sink`` is supplied in ROI mode, or
-            shape Moran's I or Geary's C is requested for more than
-            ``morphology.MAX_PAIRWISE_VOXELS`` ROI voxels.
+            reaching the kernels has 2**30 or more voxels (the ROI window in ROI
+            mode, the whole image in voxel mode or with ``normalize``), or
+            ``voxel_sink`` is supplied in ROI mode.
         RuntimeError: If the Metal histogram route is requested without Metal, or an
             iterative GPU solver (GLSZM zone labeling, Jacobi eigenvalues) does not
             converge.
@@ -249,7 +248,7 @@ def extract_with_shape_mask(
         if (
             not voxel and source_image.ndim in (2, 3)
             and source_mask.shape == source_image.shape
-            and all(size > 0 for size in source_shape) and prod(source_shape) < 2**30
+            and all(size > 0 for size in source_shape)
             and source_image.dtype.kind in "iuf" and source_mask.dtype.kind in "biu"
         ):
             # Reject invalid settings before planning, exactly as whole-image
@@ -306,8 +305,6 @@ def extract_with_shape_mask(
     if not all(isinstance(v, int | float) for v in cast(tuple[object, ...], spacing)):
         # np.float32 and other NumPy scalars would reach the JSON run report and fail there.
         raise ValueError("spacing values must be Python or float64 numbers")
-    if prod(source_shape) >= 2**30:
-        raise ValueError("image exceeds supported integer indexing/count range")
     if (
         not voxel and preparation_window is None
         and any(
@@ -325,13 +322,12 @@ def extract_with_shape_mask(
                 shape_roi=data.shape_roi[window], sampling_mask=data.sampling_mask[window],
                 bins=data.bins[window] if data.bins is not None else None,
             )
+    if data.image.size >= 2**30:
+        # The int32 kernels index the grid they receive: the ROI window in ROI mode
+        # and the whole grid in voxel mode or when normalization keeps the image.
+        raise ValueError("image exceeds supported integer indexing/count range")
     dtype = mx.float32
     roi_voxels = int(np.count_nonzero(data.roi))
-    if not voxel:
-        # Refuse quadratic pair work before any other feature is computed.
-        require_pairwise_admission(
-            [name.removeprefix("shape_") for name in settings.features], roi_voxels,
-        )
     excluded_voxels = prod(source_shape) - roi_voxels
     validity = {f"original_{name}": empty_validity(excluded_voxels if voxel else 0)
                 for name in settings.features}

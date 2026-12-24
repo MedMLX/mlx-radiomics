@@ -6,7 +6,7 @@ import numpy as np
 import scipy.spatial as spatial
 from numpy.typing import NDArray
 
-from mlxradiomics.features.geometry.hull import hull_vertex_simplices, scipy_hull
+from mlxradiomics.features.geometry.hull import hull_vertex_simplices
 from mlxradiomics.numerics.runtime import evaluate, mx
 
 # Float32 projection elements retained per OMBB candidate block (16 MiB).
@@ -210,24 +210,3 @@ def ombb_measures(
     if float(cast(float, best_volume.item())) <= 0:
         raise RuntimeError("oriented minimum bounding box volume underflows float32")
     return best_volume, best_area
-
-
-def oriented_bounding_box_measures(points: mx.array) -> tuple[mx.array, mx.array]:
-    """Return the minimum-volume face-flush box volume and area of a point cloud.
-
-    ``points`` is a float32 ``(n, 3)`` set of physical coordinates. The hull is built
-    with SciPy; candidate projections and box measures run on Metal. This public wrapper
-    isolates the geometry from shape-feature extraction so it can be checked against an
-    independent oriented-box implementation.
-
-    Raises:
-        ValueError: If ``points`` is not an ``(n, 3)`` array.
-        RuntimeError: If the convex hull is degenerate or the box measures are non-finite.
-    """
-    if points.ndim != 2 or points.shape[1] != 3:
-        raise ValueError("oriented bounding box requires an (n, 3) point array")
-    evaluate(points)
-    host = np.asarray(points, dtype=np.float64)
-    hull = scipy_hull(host)
-    hull_points = host[hull.vertices]
-    return ombb_measures(hull_points - hull_points.mean(axis=0), hull)

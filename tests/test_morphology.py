@@ -190,17 +190,57 @@ def test_spatial_autocorrelation_is_identical_across_weight_table_budgets() -> N
     assert results[0] == results[1]
 
 
-def test_pairwise_autocorrelation_refuses_oversized_roi(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(morphology, "MAX_PAIRWISE_VOXELS", 7)
-    image = hcc_patch((3, 3, 3))[0]
+def _autocorrelation_reference(
+    image: NDArray[np.float64], mask: NDArray[np.bool_], spacing: tuple[float, ...],
+) -> tuple[float, float]:
+    """Float64 Moran's I and Geary's C over all ordered voxel pairs."""
+    points = np.argwhere(mask) * np.asarray(spacing)
+    values = image[mask]
+    count = values.size
+    gap = np.linalg.norm(points[:, None] - points[None], axis=2)
+    np.fill_diagonal(gap, np.inf)
+    weight = 1.0 / gap
+    centered = values - values.mean()
+    moran = count * np.sum(weight * np.outer(centered, centered)) / (
+        weight.sum() * np.sum(centered**2))
+    geary = (count - 1) * np.sum(weight * (values[:, None] - values[None]) ** 2) / (
+        2 * weight.sum() * np.sum(centered**2))
+    return float(moran), float(geary)
+
+
+def test_spatial_autocorrelation_matches_float64_reference_without_a_voxel_cap() -> None:
+    assert not hasattr(morphology, "MAX_PAIRWISE_VOXELS")
+    image = hcc_patch((6, 7, 8))[0]
     mask = np.zeros(image.shape, dtype=np.uint8)
-    mask[:2, :2, :2] = 1
-    with pytest.raises(ValueError, match="8 ROI voxels, above the 7-voxel limit"):
-        extract(image, mask, settings=Settings(features=("firstorder_Mean", "shape_MoransI")))
-    mask[1, 1, 1] = 0
-    assert extract(image, mask, settings=Settings(features=("shape_GearysC",))).features
+    mask[1:5, 1:6, 1:7] = 1
+    spacing = (2.0, 0.7, 0.9)
+    observed = extract(
+        image, mask, spacing=spacing,
+        settings=Settings(features=("shape_MoransI", "shape_GearysC")),
+    ).features
+    moran, geary = _autocorrelation_reference(image, mask.astype(bool), spacing)
+    assert float(observed["original_shape_MoransI"]) == pytest.approx(moran, rel=1e-5)
+    assert float(observed["original_shape_GearysC"]) == pytest.approx(geary, rel=1e-5)
+
+
+def test_spatial_autocorrelation_runs_above_the_former_pair_limit() -> None:
+    # 2**20 + 1 or more voxels used to be refused with a ValueError. Tiny spacing
+    # exercises the scaled-distance kernel. Time is quadratic; no result is skipped.
+    shape = (102, 103, 100)
+    assert np.prod(shape) > 2**20
+    rng = np.random.default_rng(7)
+    image = rng.normal(size=shape)
+    mask = np.ones(shape, dtype=np.uint8)
+    spacing = (1e-3, 2e-3, 1.5e-3)
+    names = ("shape_MoransI", "shape_GearysC")
+    base = extract(image, mask, spacing=spacing, settings=Settings(features=names)).features
+    affine = extract(3.0 * image + 100.0, mask, spacing=spacing,
+                     settings=Settings(features=names)).features
+    for name in ("original_shape_MoransI", "original_shape_GearysC"):
+        assert np.isfinite(float(base[name]))
+        assert float(affine[name]) == pytest.approx(float(base[name]), rel=1e-4)
+    assert abs(float(base["original_shape_MoransI"])) < 0.05
+    assert float(base["original_shape_GearysC"]) == pytest.approx(1.0, abs=0.05)
 
 
 def test_spatial_autocorrelation_is_invariant_to_a_large_intensity_offset() -> None:
@@ -343,3 +383,16 @@ def test_centre_of_mass_shift_below_float32_range_is_not_reported_as_zero() -> N
     image = _pair(1.0, 3.0)
     with pytest.raises(RuntimeError, match="CentreOfMassShift underflows the float32 range"):
         _values(image, mask, mask, (1e-40, 1.0, 1.0), ("CentreOfMassShift",))
+
+
+def test_roi_window_not_whole_image_decides_the_int32_index_limit() -> None:
+    # The kernels receive only the ROI window, so an image above 2**30 voxels with a
+    # small ROI is supported; the whole-grid limit still applies when the grid is read.
+    image = np.zeros((2**15 + 1, 2**15), dtype=np.uint8)
+    mask = np.zeros(image.shape, dtype=np.uint8)
+    image[100:104, 200:204] = np.arange(16, dtype=np.uint8).reshape(4, 4)
+    mask[100:104, 200:204] = 1
+    result = extract(image, mask, settings=Settings(features=("firstorder_Mean",))).features
+    assert float(result["original_firstorder_Mean"]) == pytest.approx(7.5)
+    with pytest.raises(ValueError, match="integer indexing"):
+        extract(image, mask, settings=Settings(features=("firstorder_Mean",), normalize=True))

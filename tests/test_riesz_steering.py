@@ -2,8 +2,8 @@
 
 Every reference here is rebuilt from the manual's equations in float64 NumPy: the
 Riesz multipliers on the DFT grid, the exact 90-degree grid rotations, the sampled
-Gaussian window, and ``numpy.linalg.eigh`` for the structure tensor. Production
-code is only exercised through its public entry points.
+Gaussian window, and ``numpy.linalg.eigh`` for the structure tensor. Steering
+matrices come from the same plan that ``align_riesz`` applies.
 """
 
 import dataclasses
@@ -17,8 +17,9 @@ from radiomics_reference.real_images import hcc_patch
 from mlxradiomics.config.filtering import FilterPadding, RieszBase
 from mlxradiomics.config.transforms import ImageType, RieszSettings, TransformSettings
 from mlxradiomics.filters.riesz_steering import (
+    _steering,  # pyright: ignore[reportPrivateUsage]
+    _steering_plan,  # pyright: ignore[reportPrivateUsage]
     align_riesz,
-    steering_matrices,
     structure_tensor_rotations,
     symmetric_rotations,
 )
@@ -177,7 +178,7 @@ def _structure_tensor(
 def test_order_one_steering_matrix_is_the_rotation(ndim: int) -> None:
     rotation = mx.array(_rotation(ndim, seed=ndim).astype(np.float32))
     with mx.stream(mx.gpu):
-        matrices = np.asarray(steering_matrices(rotation, 1), dtype=np.float64)
+        matrices = np.asarray(_steering(rotation, _steering_plan(ndim, 1)), dtype=np.float64)
     # Component n of the steered bank is the Riesz transform along row n of U.
     np.testing.assert_array_equal(matrices, np.asarray(rotation, dtype=np.float64))
 
@@ -191,7 +192,7 @@ def test_steering_matrix_is_orthogonal(ndim: int, order: int) -> None:
         )
     )
     with mx.stream(mx.gpu):
-        matrices = np.asarray(steering_matrices(rotations, order), dtype=np.float64)
+        matrices = np.asarray(_steering(rotations, _steering_plan(ndim, order)), dtype=np.float64)
     count = len(_multi_indices(ndim, order))
     assert matrices.shape == (4, count, count)
     gram = matrices @ matrices.transpose(0, 2, 1)
@@ -209,7 +210,8 @@ def test_steering_matches_an_independent_rotated_kernel(
     expected = np.stack(_riesz_fft(image, order, rotation))
     with mx.stream(mx.gpu):
         matrices = np.asarray(
-            steering_matrices(mx.array(rotation.astype(np.float32)), order), dtype=np.float64,
+            _steering(mx.array(rotation.astype(np.float32)), _steering_plan(ndim, order)),
+            dtype=np.float64,
         )
     # The steered bank is the axis-aligned bank evaluated with the (U nu)^n kernel.
     actual = np.tensordot(matrices, components, axes=([1], [0]))
@@ -237,7 +239,10 @@ def test_steering_rotates_responses_with_the_image(
     moved_components = np.stack(_riesz_fft(moved, order))
     with mx.stream(mx.gpu):
         matrices = np.asarray(
-            steering_matrices(mx.array(rotation.astype(np.float32)), order), dtype=np.float64,
+            _steering(
+                mx.array(rotation.astype(np.float32)), _steering_plan(rotation.shape[0], order)
+            ),
+            dtype=np.float64,
         )
     # S_U R{f_U} = R{f}_U: steering replaces re-analyzing the rotated image.
     actual = np.tensordot(matrices, moved_components, axes=([1], [0]))
@@ -516,9 +521,6 @@ def test_steered_pipeline_response_rotates_with_a_planar_wave() -> None:
 
 def test_steering_refuses_orders_beyond_the_qualified_bound() -> None:
     # Beyond order 16 the steering matrices lose orthogonality in float32.
-    rotation = mx.array(_rotation(2, seed=7).astype(np.float32)[None])
-    with pytest.raises(ValueError, match="qualified up to order 16"):
-        steering_matrices(rotation, 17)
     with pytest.raises(ValueError, match="orders up to 16"):
         TransformSettings(
             image_types=(ImageType.RIESZ,),

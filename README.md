@@ -15,7 +15,7 @@ Measure individual lesions and map how intensity and texture vary across a scan.
 
 <sub>Abdominal CT (left), local mean in HU (center) and entropy in bits (right). [AMOS22](https://doi.org/10.5281/zenodo.7262581) case amos_0008 (Ji et al., [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)).</sub>
 
-[Model guide](https://medmlx.org/models/mlxradiomics/) · [Python API](https://github.com/MedMLX/mlx-radiomics/blob/v1.5.1/docs/guide/python-api.md) · [Feature catalog](https://github.com/MedMLX/mlx-radiomics/blob/v1.5.1/docs/guide/features.md) · [Preprint](https://www.medrxiv.org/content/10.64898/2026.11.08.26367560v1)
+[Model guide](https://medmlx.org/models/mlxradiomics/) · [Get started with MedMLX](https://medmlx.org/get-started/) · [Python API](https://github.com/MedMLX/mlx-radiomics/blob/v1.5.1/docs/guide/python-api.md) · [Feature catalog](https://github.com/MedMLX/mlx-radiomics/blob/v1.5.1/docs/guide/features.md) · [Preprint](https://www.medrxiv.org/content/10.64898/2026.11.08.26367560v1)
 
 </div>
 

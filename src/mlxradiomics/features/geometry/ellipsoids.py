@@ -9,7 +9,6 @@ import numpy as np
 from numpy.typing import NDArray
 
 from mlxradiomics.features.geometry.arithmetic import DS_HEADER, scale_pow2
-from mlxradiomics.features.geometry.hull import scipy_hull
 from mlxradiomics.features.geometry.mesh import MeshGeometry
 from mlxradiomics.features.geometry.moments import spectrum_kernel
 from mlxradiomics.numerics.protocols import MetalKernel
@@ -453,6 +452,24 @@ def start_mvee_semi_axes(host: NDArray[np.float64]) -> PendingMvee:
     The launch runs on its own GPU stream; :func:`finish_mvee_semi_axes` waits for it,
     continues the ascent if needed and returns the semi-axes. Validation errors are
     raised here, before any GPU work.
+
+    Khachiyan barycentric coordinate ascent runs on Metal. Its 4x4 homogeneous solve is
+    reduced to the Schur complement ``C = P diag(u) P^T - c c^T``, whose 3x3 inverse has
+    a closed form. Center, covariance, inverse, lifted values and the weight update all
+    use double-single arithmetic. The ascent runs on whitened points
+    (_whitened_ds_points): the cofactor inverse of a thin oblique hull's covariance
+    loses its long-axis entries to cancellation (a 1e5:1e-2 hull changed its long axis
+    by 10% against an exact Khachiyan), while affine invariance leaves the weights
+    unchanged. The stopping tolerance is the IBSI default ``tau = 0.001`` and the
+    maximum is 100,000 steps. Steps run in chunks of up to 1,024 per launch and stop at
+    the first step with ``||du|| <= tau``.
+
+    Args:
+        host: Float64 ``(n, 3)`` hull coordinates.
+
+    Raises:
+        ValueError: If ``host`` is not an ``(n, 3)`` array.
+        RuntimeError: If the points do not span three dimensions.
     """
     if host.ndim != 2 or host.shape[1] != 3:
         raise ValueError("MVEE requires an (n, 3) point array")
@@ -473,45 +490,23 @@ def start_mvee_semi_axes(host: NDArray[np.float64]) -> PendingMvee:
                        scales)
 
 
-def mvee_semi_axes(
-    host: NDArray[np.float64],
-) -> tuple[mx.array, mx.array, mx.array]:
-    """Return the MVEE semi-axes of float64 hull points in their own coordinate unit.
-
-    Khachiyan barycentric coordinate ascent runs on Metal. Its 4x4 homogeneous solve is
-    reduced to the Schur complement ``C = P diag(u) P^T - c c^T``, whose 3x3 inverse has
-    a closed form. Center, covariance, inverse, lifted values and the weight update all
-    use double-single arithmetic. The ascent runs on whitened points
-    (_whitened_ds_points): the cofactor inverse of a thin oblique hull's covariance
-    loses its long-axis entries to cancellation (a 1e5:1e-2 hull changed its long axis
-    by 10% against an exact Khachiyan), while affine invariance leaves the weights
-    unchanged. The stopping tolerance is the IBSI default ``tau = 0.001`` and the
-    maximum is 100,000 steps. Steps run in chunks of up to 1,024 per launch and stop at
-    the first step with ``||du|| <= tau``. Semi-axes follow ``sqrt(3 * eig(C))``, where
-    ``C = D W D`` is the whitened covariance ``W`` graded by the axis scales ``D`` and
-    diagonalized by the shared compensated Jacobi spectrum, which keeps the small
-    eigenvalues of such graded matrices to relative accuracy. The scales are first
-    divided by a power of two near their maximum and that factor is restored exactly.
-
-    Args:
-        host: Float64 ``(n, 3)`` hull coordinates.
-
-    Returns:
-        Three float32 semi-axes in descending order.
-
-    Raises:
-        RuntimeError: If the points do not span three dimensions, the weighted
-            covariance loses positive definiteness, an iteration becomes non-finite or
-            does not converge within 100,000 steps, or the compensated spectrum cannot
-            resolve the smallest axis above its roundoff bound.
-    """
-    return finish_mvee_semi_axes(start_mvee_semi_axes(host))
-
-
 def finish_mvee_semi_axes(pending: PendingMvee) -> tuple[mx.array, mx.array, mx.array]:
     """Wait for a started MVEE ascent, continue it to convergence and return its axes.
 
-    Raises the errors documented by :func:`mvee_semi_axes`.
+    Semi-axes follow ``sqrt(3 * eig(C))``, where ``C = D W D`` is the whitened
+    covariance ``W`` graded by the axis scales ``D`` and diagonalized by the shared
+    compensated Jacobi spectrum, which keeps the small eigenvalues of such graded
+    matrices to relative accuracy. The scales are first divided by a power of two near
+    their maximum and that factor is restored exactly.
+
+    Returns:
+        Three float32 semi-axes in descending order, in the hull points' unit.
+
+    Raises:
+        RuntimeError: If the weighted covariance loses positive definiteness, an
+            iteration becomes non-finite or does not converge within 100,000 steps, or
+            the compensated spectrum cannot resolve the smallest axis above its
+            roundoff bound.
     """
     points_hi, points_lo = pending.points_hi, pending.points_lo
     weights_hi, weights_lo, state = pending.weights_hi, pending.weights_lo, pending.state
@@ -586,30 +581,6 @@ def finish_mvee_semi_axes(pending: PendingMvee) -> tuple[mx.array, mx.array, mx.
     if not np.all(np.isfinite(np.asarray(semi, dtype=np.float32))):
         raise RuntimeError("MVEE semi-axes are not finite")
     return semi[2], semi[1], semi[0]
-
-
-def minimum_volume_ellipsoid_axes(
-    points: mx.array,
-) -> tuple[mx.array, mx.array, mx.array]:
-    """Return the descending MVEE semi-axes of a float32 ``(n, 3)`` point cloud.
-
-    The hull is built with SciPy and Khachiyan ascent runs on Metal, using the IBSI
-    tolerance 0.001. This public wrapper isolates the geometry from shape-feature
-    extraction so it can be checked against an independent Khachiyan implementation.
-
-    Raises:
-        ValueError: If ``points`` is not an ``(n, 3)`` array.
-        RuntimeError: If the convex hull is degenerate, the compensated covariance loses
-            positive definiteness, or its smallest axis cannot be resolved above the
-            compensated roundoff bound.
-    """
-    if points.ndim != 2 or points.shape[1] != 3:
-        raise ValueError("MVEE requires an (n, 3) point array")
-    evaluate(points)
-    host = np.asarray(points, dtype=np.float64)
-    hull = scipy_hull(host)
-    hull_points = host[hull.vertices]
-    return mvee_semi_axes(hull_points)
 
 
 def ellipsoid_area_normalized(a: mx.array, b: mx.array, c: mx.array) -> mx.array:

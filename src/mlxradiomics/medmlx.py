@@ -42,6 +42,7 @@ MODEL: ModelDeclaration = {
     "task": "feature-extraction",
     "run": "mlxradiomics.medmlx:run",
     "cohort": "mlxradiomics.medmlx:load_model",
+    "validate_arguments": "mlxradiomics.medmlx:validate_arguments",
     # Approximate GPU memory in GB for the default ROI features of one organ: a whole
     # liver (715,158 voxels of a 512x512x99 CT) peaks at 153 MiB of MLX memory.
     "peak_memory_gb": 0.2,
@@ -113,6 +114,31 @@ def _scalar_field_artifact(
     if matches_input:
         return artifact(kind="scalar_field", coordinate_space="image_voxel", grid_of="image_path")
     return artifact(kind="scalar_field", coordinate_space="image_physical")
+
+
+def validate_arguments(
+    *,
+    params: Mapping[str, object] | None = None,
+    params_path: str | os.PathLike[str] | None = None,
+    voxel: bool = False,
+    overwrite: bool = False,
+    scratch_dir: str | os.PathLike[str] | None = None,
+    max_scratch_mib: int | None = None,
+    **_: object,
+) -> None:
+    """Validate scalar extraction arguments without touching the filesystem."""
+    if type(overwrite) is not bool:
+        raise InvalidInputError("overwrite must be a boolean")
+    if type(voxel) is not bool:  # JSON callers can send "false", which is truthy
+        raise InvalidInputError("voxel must be a boolean")
+    if max_scratch_mib is not None and (
+        type(max_scratch_mib) is not int or max_scratch_mib <= 0
+    ):
+        raise InvalidInputError("max_scratch_mib must be a positive integer")
+    if not voxel and (scratch_dir is not None or max_scratch_mib is not None):
+        raise InvalidInputError("scratch_dir and max_scratch_mib require voxel=True")
+    if params is not None and params_path is not None:
+        raise InvalidInputError("pass only one of params or params_path")
 
 
 def run(
@@ -284,16 +310,14 @@ def extract_case(
     max_scratch_mib: int | None = None,
 ) -> RunResult:
     """Extract one label of a loaded case with the ordinary publication contract."""
-    if type(overwrite) is not bool:
-        raise InvalidInputError("overwrite must be a boolean")
-    if type(voxel) is not bool:  # JSON callers can send "false", which is truthy
-        raise InvalidInputError("voxel must be a boolean")
-    if max_scratch_mib is not None and (
-        type(max_scratch_mib) is not int or max_scratch_mib <= 0
-    ):
-        raise InvalidInputError("max_scratch_mib must be a positive integer")
-    if not voxel and (scratch_dir is not None or max_scratch_mib is not None):
-        raise InvalidInputError("scratch_dir and max_scratch_mib require voxel=True")
+    validate_arguments(
+        params=params,
+        params_path=params_path,
+        voxel=voxel,
+        overwrite=overwrite,
+        scratch_dir=scratch_dir,
+        max_scratch_mib=max_scratch_mib,
+    )
 
     source_image, source_mask = case.image_path, case.mask_path
     try:

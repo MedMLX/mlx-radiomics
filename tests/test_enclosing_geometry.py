@@ -17,13 +17,12 @@ from numpy.typing import NDArray
 from skimage.measure import marching_cubes
 from trimesh.convex import convex_hull
 
-from mlxradiomics.features.geometry.boxes import (
-    ombb_candidate_axes,
-    oriented_bounding_box_measures,
+from mlxradiomics.features.geometry.boxes import ombb_candidate_axes, ombb_measures
+from mlxradiomics.features.geometry.ellipsoids import (
+    finish_mvee_semi_axes,
+    start_mvee_semi_axes,
 )
-from mlxradiomics.features.geometry.ellipsoids import minimum_volume_ellipsoid_axes
 from mlxradiomics.features.geometry.hull import hull_vertex_simplices, scipy_hull
-from mlxradiomics.numerics.runtime import mx
 
 GEOMETRY_NAMES = (
     "VolumeDensityOrientedMinimumBoundingBox",
@@ -147,14 +146,18 @@ def _cloud(seed: int, size: int = 35) -> NDArray[np.float64]:
 
 
 def _ombb_checked(points: NDArray[np.float64]) -> tuple[float, float]:
-    volume, area = oriented_bounding_box_measures(mx.array(points, dtype=mx.float32))
+    host = points.astype(np.float32).astype(np.float64)
+    hull = scipy_hull(host)
+    hull_points = host[hull.vertices]
+    volume, area = ombb_measures(hull_points - hull_points.mean(axis=0), hull)
     return float(cast(float, volume.item())), float(cast(float, area.item()))
 
 
 def _mvee_checked(
     points: NDArray[np.float32] | NDArray[np.float64],
 ) -> NDArray[np.float64]:
-    semi = minimum_volume_ellipsoid_axes(mx.array(points, dtype=mx.float32))
+    host = points.astype(np.float32).astype(np.float64)
+    semi = finish_mvee_semi_axes(start_mvee_semi_axes(host[scipy_hull(host).vertices]))
     return np.asarray([float(cast(float, value.item())) for value in semi])
 
 
@@ -265,9 +268,7 @@ def test_planar_hull_raises_for_enclosing_geometry() -> None:
     rng = np.random.default_rng(31)
     planar = np.column_stack((rng.normal(size=(20, 2)), np.zeros(20)))
     with pytest.raises(RuntimeError, match="degenerate"):
-        oriented_bounding_box_measures(mx.array(planar, dtype=mx.float32))
-    with pytest.raises(RuntimeError, match="degenerate"):
-        minimum_volume_ellipsoid_axes(mx.array(planar, dtype=mx.float32))
+        scipy_hull(planar)
 
 
 @pytest.mark.parametrize("conventions", ["pyradiomics", "ibsi"])
