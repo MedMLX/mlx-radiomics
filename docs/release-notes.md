@@ -1,13 +1,16 @@
 # Release notes
 
-## Unreleased
-
 ## 1.5.1
 
-Fixes slow maximum-diameter shape features on large ROIs.
+Fixes failed and slow shape features on large ROIs.
 
 ### Fixes
-- **Maximum diameters of large ROIs no longer compare every pair of mesh vertices.** Meshes with more than 524,288 vertices, such as scattered threshold masks, whole-body segments or large organs at fine spacing, fell back to an exhaustive pairwise search whose time grows with the square of the vertex count. They now search the convex hull, as smaller meshes do. On a 3.9-million-vertex fat threshold of a chest CT, the four maximum diameters took 2.3 s instead of 92 s on an M5 Max, with identical values.
+- **Large ROIs no longer fail.** Requesting Moran's I or Geary's C on an ROI above about one million voxels stopped the whole extraction. They now work at any size, but time grows with the square of the voxel count: 7.2 s for two million voxels on an M5 Max.
+- **Maximum diameters of large ROIs are fast.** On a 3.9-million-vertex fat mask from a chest CT, the four diameters take 2.3 s instead of 92 s on an M5 Max, with identical values.
+- **Problems reported before loading.** Invalid ROI and voxel settings are caught before extraction.
+
+### Upgrade notes
+- **Removed internal shape helpers.** `steering_matrices`, `minimum_volume_ellipsoid_axes`, `oriented_bounding_box_measures` and `mvee_semi_axes` are gone. The extraction API is the supported way to get these features.
 
 ## 1.5.0
 
