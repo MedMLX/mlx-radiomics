@@ -212,6 +212,7 @@ def test_resident_run_counts_match_walked_runs(shape: tuple[int, ...]) -> None:
 
     from mlxradiomics.features.texture import resident_run_kernel
     from mlxradiomics.imaging.preprocessing import directions
+    from mlxradiomics.numerics.grid import grid_input
 
     rng = np.random.default_rng(31)
     levels = 4
@@ -236,8 +237,9 @@ def test_resident_run_counts_match_walked_runs(shape: tuple[int, ...]) -> None:
                 length, cursor = length + 1, cursor + step
             expected[direction, level - 1, length - 1] += 1
     with mx.stream(mx.gpu):
-        actual = resident_run_kernel(shape, offsets, levels)(
-            inputs=[mx.array(bins.reshape(-1)), array_from_bool(mask.reshape(-1))],
+        actual = resident_run_kernel(len(shape), offsets)(
+            inputs=[mx.array(bins.reshape(-1)), array_from_bool(mask.reshape(-1)),
+                    grid_input(shape, levels, columns)],
             grid=(prod(shape), 1, 1), threadgroup=(256, 1, 1),
             output_shapes=[(len(offsets), levels, columns)], output_dtypes=[mx.uint32],
             init_value=0,
