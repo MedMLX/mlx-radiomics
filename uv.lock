@@ -371,7 +371,7 @@ requires-dist = [
     { name = "isal", specifier = ">=1.9.1,<2" },
     { name = "matplotlib", marker = "extra == 'viz'", specifier = ">=3.10,<4" },
     { name = "medmlx-core", specifier = ">=0.3.8,<0.4" },
-    { name = "mlx", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'", specifier = ">=0.32.5,<0.33" },
+    { name = "mlx", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'", specifier = ">=0.32.5,<0.34" },
     { name = "nibabel", specifier = ">=5.3,<6" },
     { name = "numpy", specifier = ">=2.0,<3" },
     { name = "pyyaml", specifier = ">=6,<7" },
