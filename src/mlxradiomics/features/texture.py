@@ -16,6 +16,13 @@ from mlxradiomics.config.settings import Settings
 from mlxradiomics.features.distributions import ngtdm_statistics, size_statistics
 from mlxradiomics.features.sparse_size import sparse_size_statistics, use_sparse_size
 from mlxradiomics.imaging.preprocessing import directions
+from mlxradiomics.numerics.grid import (
+    coordinate_code,
+    grid_code,
+    grid_input,
+    inside_code,
+    step_code,
+)
 from mlxradiomics.numerics.histogram import histogram
 from mlxradiomics.numerics.protocols import IndexedAddition, MetalKernel
 from mlxradiomics.numerics.reduction import directional_mean
@@ -23,22 +30,19 @@ from mlxradiomics.numerics.runtime import evaluate, mx, trim_cache
 from mlxradiomics.numerics.sparse_counts import coordinate_counts
 
 
-def neighbor_code(shape: tuple[int, ...], offset: tuple[int, ...], name: str) -> str:
+def neighbor_code(offset: tuple[int, ...], rank: int, name: str) -> str:
     """Return Metal source declaring ``int name`` as the flat index of ``position + offset``.
 
-    The index is -1 when that neighbor falls outside ``shape``.
+    Reads the declarations of ``grid_code`` and ``coordinate_code``. The index is -1 when
+    that neighbor falls outside the grid.
     """
-    strides = [prod(shape[i + 1:]) for i in range(len(shape))]
-    checks = [f"int((position / {stride}) % {size}) + ({delta}) >= 0 && "
-              f"int((position / {stride}) % {size}) + ({delta}) < {size}"
-              for size, stride, delta in zip(shape, strides, offset, strict=True)]
-    delta = sum(s * d for s, d in zip(strides, offset, strict=True))
-    return f"int {name} = ({' && '.join(checks)}) ? int(position) + ({delta}) : -1;"
+    return (f"int {name} = ({inside_code(offset, rank)}) "
+            f"? int(position) + ({step_code(offset)}) : -1;")
 
 
 @lru_cache(maxsize=128)
 def neighborhood_kernel(
-    shape: tuple[int, ...], offsets: tuple[tuple[int, ...], ...], alpha: int,
+    rank: int, offsets: tuple[tuple[int, ...], ...], alpha: int,
     families: tuple[str, ...] = ("gldm", "ngtdm"),
 ) -> MetalKernel:
     """Compile the per-voxel GLDM/NGTDM neighborhood kernel.
@@ -52,7 +56,7 @@ def neighborhood_kernel(
     accumulation += (f"dependence += abs(bins[t] - bins[row + q]) <= {alpha}; "
                      if "gldm" in families else "")
     neighbors = "\n".join(
-        f"{{ {neighbor_code(shape, offset, 'q')} if (q >= 0 && mask[row + q]) "
+        f"{{ {neighbor_code(offset, rank, 'q')} if (q >= 0 && mask[row + q]) "
         f"{{ {accumulation} }} }}" for offset in offsets)
     outputs = (["dependences"] if "gldm" in families else [])
     outputs += ["difference", "eligible"] if "ngtdm" in families else []
@@ -65,12 +69,15 @@ def neighborhood_kernel(
         eligible[t] = mask[t] && n > 0;
         """
     return cast(MetalKernel, mx.fast.metal_kernel(
-        name="mlxradiomics_neighborhood_" + "_".join(families), input_names=["bins", "mask"],
+        name="mlxradiomics_neighborhood_" + "_".join(families),
+        input_names=["bins", "mask", "dims"],
         output_names=outputs,
         source=f"""
+        {grid_code(rank)}
         uint t = thread_position_in_grid.x;
         if (t >= bins_shape[0] * bins_shape[1]) return;
-        uint position = t % {prod(shape)}, row = t - position;
+        uint position = t % uint(cells), row = t - position;
+        {coordinate_code(rank)}
         int dependence = 1, n = 0; long sum = 0;
         if (mask[t]) {{ {neighbors} }}
         {stores}
@@ -88,8 +95,8 @@ def neighborhood_arrays(
     if "ngtdm" in families:
         names += ["difference", "eligible"]
         dtypes += [mx.float32, mx.bool_]
-    values = neighborhood_kernel(shape, offsets, alpha, families)(
-        inputs=[bins, mask], grid=(bins.size, 1, 1), threadgroup=(256, 1, 1),
+    values = neighborhood_kernel(len(shape), offsets, alpha, families)(
+        inputs=[bins, mask, grid_input(shape)], grid=(bins.size, 1, 1), threadgroup=(256, 1, 1),
         output_shapes=[bins.shape] * len(names), output_dtypes=dtypes,
     )
     return dict(zip(names, values, strict=True))
@@ -150,64 +157,65 @@ def valid_cells(
     return pack(left), pack(right), packed_valid
 
 
-@lru_cache(maxsize=64)
-def _ngtdm_reduction_kernel(width: int, ng: int, chunks: int) -> MetalKernel:
+@lru_cache(maxsize=1)
+def _ngtdm_reduction_kernel() -> MetalKernel:
     """Compile the NGTDM per-row/level/tile count and difference-sum kernel.
 
     Uses four adjacent inputs per lane and ``simd_sum`` within each SIMD group and
     threadgroup, matching MLX's ``row_reduce_looped`` float32 addition order when
     ``chunks == 1`` while avoiding floating-point atomics across rows or tiles.
     """
-    tile = (width + chunks - 1) // chunks
     return cast(MetalKernel, mx.fast.metal_kernel(
         name="mlxradiomics_ngtdm_levels",
-        input_names=["bins", "eligible", "difference"], output_names=["counts", "sums"],
-        source=f"""
+        input_names=["bins", "eligible", "difference", "dims"], output_names=["counts", "sums"],
+        source="""
+        const size_t width = dims[0], ng = dims[1], tile = dims[3];
+        const uint chunks = dims[2];
         uint lane = thread_position_in_threadgroup.x;
         uint group_x = threadgroup_position_in_grid.x;
-        uint chunk = group_x % {chunks};
-        uint level = group_x / {chunks} + 1;
+        uint chunk = group_x % chunks;
+        uint level = group_x / chunks + 1;
         uint row = threadgroup_position_in_grid.y;
         uint threads = threads_per_threadgroup.x;
-        size_t row_base = size_t(row) * {width};
-        size_t start = size_t(chunk) * {tile};
-        size_t stop = min(start + {tile}, size_t({width}));
+        size_t row_base = size_t(row) * width;
+        size_t start = size_t(chunk) * tile;
+        size_t stop = min(start + tile, size_t(width));
         size_t span = stop > start ? stop - start : 0;
         int count = 0;
         float total = 0.0f;
         size_t blocks = span / (size_t(threads) * 4);
-        for (size_t block = 0; block < blocks; ++block) {{
+        for (size_t block = 0; block < blocks; ++block) {
             size_t base = row_base + start + block * size_t(threads) * 4 + size_t(lane) * 4;
-            for (uint i = 0; i < 4; ++i) {{
+            for (uint i = 0; i < 4; ++i) {
                 size_t index = base + i;
                 bool selected = eligible[index] && bins[index] == int(level);
                 count += int(selected);
                 total = (selected ? difference[index] : 0.0f) + total;
-            }}
-        }}
+            }
+        }
         size_t tail = start + blocks * size_t(threads) * 4 + size_t(lane) * 4;
-        for (uint i = 0; i < 4 && tail + i < stop; ++i) {{
+        for (uint i = 0; i < 4 && tail + i < stop; ++i) {
             size_t index = row_base + tail + i;
             bool selected = eligible[index] && bins[index] == int(level);
             count += int(selected);
             total = (selected ? difference[index] : 0.0f) + total;
-        }}
+        }
         total = simd_sum(0.0f + total);
         count = simd_sum(count);
         threadgroup float partial_s[32];
         threadgroup int partial_n[32];
         uint simd = lane / 32, within = lane % 32;
-        if (threads > 32) {{
-            if (within == 0) {{ partial_s[simd] = total; partial_n[simd] = count; }}
+        if (threads > 32) {
+            if (within == 0) { partial_s[simd] = total; partial_n[simd] = count; }
             threadgroup_barrier(mem_flags::mem_threadgroup);
             total = simd_sum(lane < threads / 32 ? partial_s[lane] : 0.0f);
             count = simd_sum(lane < threads / 32 ? partial_n[lane] : 0);
-        }}
-        if (lane == 0) {{
-            size_t out = (size_t(row) * {ng} + size_t(level) - 1) * {chunks} + size_t(chunk);
+        }
+        if (lane == 0) {
+            size_t out = (size_t(row) * ng + size_t(level) - 1) * chunks + size_t(chunk);
             counts[out] = count;
             sums[out] = total;
-        }}
+        }
         """,
     ))
 
@@ -226,8 +234,9 @@ def _run_ngtdm_reduction(
     batch, width = bins.shape
     tile = (width + chunks - 1) // chunks
     threads = _ngtdm_threads(tile)
-    counts, sums = _ngtdm_reduction_kernel(width, ng, chunks)(
-        inputs=[bins, eligible, difference],
+    counts, sums = _ngtdm_reduction_kernel()(
+        inputs=[bins, eligible, difference,
+                mx.array([width, ng, chunks, tile], dtype=mx.int64)],
         grid=(ng * chunks * threads, batch, 1),
         threadgroup=(threads, 1, 1),
         output_shapes=[(batch, ng, chunks)] * 2,
@@ -318,21 +327,24 @@ def neighborhood_statistics(
 
 
 @lru_cache(maxsize=128)
-def run_kernel(shape: tuple[int, ...], offset: tuple[int, ...]) -> MetalKernel:
+def run_kernel(rank: int, offset: tuple[int, ...]) -> MetalKernel:
     """Compile the per-voxel run-length kernel for one direction.
 
     For each voxel along ``offset``, ``lengths`` holds the length of the
     same-gray-level run that starts there and ``starts`` flags run starts. A run of
     length one is valid.
     """
-    before = neighbor_code(shape, tuple(-d for d in offset), "before")
-    after = neighbor_code(shape, offset, "after")
+    before = neighbor_code(tuple(-d for d in offset), rank, "before")
+    after = neighbor_code(offset, rank, "after")
+    advance = " ".join(f"c{axis} += ({d});" for axis, d in enumerate(offset) if d)
     return cast(MetalKernel, mx.fast.metal_kernel(
-        name="mlxradiomics_runs", input_names=["bins", "mask"],
+        name="mlxradiomics_runs", input_names=["bins", "mask", "dims"],
         output_names=["lengths", "starts"], source=f"""
+        {grid_code(rank)}
         uint t = thread_position_in_grid.x;
         if (t >= bins_shape[0] * bins_shape[1]) return;
-        uint position = t % {prod(shape)}, row = t - position;
+        uint position = t % uint(cells), row = t - position;
+        {coordinate_code(rank)}
         {before}
         bool start = mask[t] && (before < 0 || !mask[row + before] ||
                                 bins[row + before] != bins[t]);
@@ -340,7 +352,7 @@ def run_kernel(shape: tuple[int, ...], offset: tuple[int, ...]) -> MetalKernel:
         if (start) {{
             while (true) {{ {after}
                 if (after < 0 || !mask[row + after] || bins[row + after] != bins[t]) break;
-                position = after; length++;
+                position = after; length++; {advance}
             }}
         }}
         lengths[t] = length; starts[t] = start;
@@ -349,9 +361,7 @@ def run_kernel(shape: tuple[int, ...], offset: tuple[int, ...]) -> MetalKernel:
 
 
 @lru_cache(maxsize=32)
-def resident_run_kernel(
-    shape: tuple[int, ...], offsets: tuple[tuple[int, ...], ...], ng: int,
-) -> MetalKernel:
+def resident_run_kernel(rank: int, offsets: tuple[tuple[int, ...], ...]) -> MetalKernel:
     """Compile one kernel counting the runs of every direction from resident bins and mask.
 
     One thread per voxel of a single grid. For each offset, a masked voxel whose
@@ -360,30 +370,18 @@ def resident_run_kernel(
     length - 1]``. These are the starts and lengths of ``run_kernel``, so the uint32
     counts equal ``count_matrix`` of its outputs, with ``max(shape)`` length columns.
     """
-    columns = max(shape)
-    strides = tuple(prod(shape[axis + 1:]) for axis in range(len(shape)))
-    coordinates = "\n".join(
-        f"int c{axis} = int(position / {stride}) % {size};"
-        for axis, (stride, size) in enumerate(zip(strides, shape, strict=True))
-    )
     blocks: list[str] = []
     for direction, offset in enumerate(offsets):
-        moving = [
-            (axis, delta, size)
-            for axis, (delta, size) in enumerate(zip(offset, shape, strict=True)) if delta
-        ]
-        step = sum(stride * delta for stride, delta in zip(strides, offset, strict=True))
-        before = " && ".join(
-            f"c{axis} - ({delta}) >= 0 && c{axis} - ({delta}) < {size}"
-            for axis, delta, size in moving
-        )
-        declare = " ".join(f"int k{axis} = c{axis} + ({delta});" for axis, delta, _ in moving)
-        inside = " && ".join(f"k{axis} >= 0 && k{axis} < {size}" for axis, _, size in moving)
-        advance = " ".join(f"k{axis} += ({delta});" for axis, delta, _ in moving)
+        moving = [(axis, delta) for axis, delta in enumerate(offset) if delta]
+        step = step_code(offset)
+        before = inside_code(tuple(-delta for delta in offset), rank) if moving else "false"
+        declare = " ".join(f"int k{axis} = c{axis} + ({delta});" for axis, delta in moving)
+        inside = " && ".join(f"k{axis} >= 0 && k{axis} < d{axis}" for axis, _ in moving)
+        advance = " ".join(f"k{axis} += ({delta});" for axis, delta in moving)
         blocks.append(f"""
             {{
                 bool start = true;
-                if ({before or 'false'}) {{
+                if ({before}) {{
                     uint p = uint(int(position) - ({step}));
                     start = !(mask[p] && bins[p] == level);
                 }}
@@ -394,20 +392,21 @@ def resident_run_kernel(
                     while (({inside or 'false'}) && mask[q] && bins[q] == level) {{
                         ++length; {advance} q += ({step});
                     }}
-                    uint index = ({direction}u * {ng}u + uint(level - 1)) * {columns}u
+                    uint index = ({direction}u * uint(ng) + uint(level - 1)) * uint(columns)
                                  + length - 1u;
                     atomic_fetch_add_explicit(&counts[index], 1u, memory_order_relaxed);
                 }}
             }}
         """)
     return cast(MetalKernel, mx.fast.metal_kernel(
-        name="mlxradiomics_resident_runs", input_names=["bins", "mask"],
+        name="mlxradiomics_resident_runs", input_names=["bins", "mask", "dims"],
         output_names=["counts"], atomic_outputs=True,
         source=f"""
+            {grid_code(rank, ("ng", "columns"))}
             uint position = thread_position_in_grid.x;
-            if (position >= {prod(shape)}u || !mask[position]) return;
+            if (position >= uint(cells) || !mask[position]) return;
             int level = bins[position];
-            {coordinates}
+            {coordinate_code(rank)}
             {''.join(blocks)}
         """,
     ))
@@ -444,8 +443,9 @@ def run_statistics(
     totals: dict[str, mx.array] = {}
     active_count = mx.zeros((bins.shape[0],), dtype=mx.int32)
     for offset in offsets:
-        lengths, starts = run_kernel(shape, offset)(
-            inputs=[bins, mask], grid=(bins.size, 1, 1), threadgroup=(256, 1, 1),
+        lengths, starts = run_kernel(len(shape), offset)(
+            inputs=[bins, mask, grid_input(shape)],
+            grid=(bins.size, 1, 1), threadgroup=(256, 1, 1),
             output_shapes=[bins.shape] * 2, output_dtypes=[mx.int32, mx.bool_])
         counts = count_matrix(bins, lengths, starts, ng, max(shape))
         active = mx.any(starts, axis=1)
@@ -471,8 +471,9 @@ def _roi_run_statistics(
     count_bytes = len(offsets) * ng * columns * 4
     direct_counts: mx.array | None = None
     if count_bytes <= min(64 * 1024**2, settings.scratch_mib * 1024**2 // 2):
-        direct_counts = resident_run_kernel(shape, offsets, ng)(
-            inputs=[bins, mask], grid=(bins.size, 1, 1), threadgroup=(256, 1, 1),
+        direct_counts = resident_run_kernel(len(shape), offsets)(
+            inputs=[bins, mask, grid_input(shape, ng, columns)],
+            grid=(bins.size, 1, 1), threadgroup=(256, 1, 1),
             output_shapes=[(len(offsets), ng, columns)], output_dtypes=[mx.uint32],
             init_value=0,
         )[0]
@@ -489,8 +490,9 @@ def _roi_run_statistics(
             matrices.append(direct_counts[start:start + group])
         else:
             for offset in offsets[start:start + group]:
-                lengths, starts = run_kernel(shape, offset)(
-                    inputs=[bins, mask], grid=(bins.size, 1, 1), threadgroup=(256, 1, 1),
+                lengths, starts = run_kernel(len(shape), offset)(
+                    inputs=[bins, mask, grid_input(shape)],
+                    grid=(bins.size, 1, 1), threadgroup=(256, 1, 1),
                     output_shapes=[bins.shape] * 2, output_dtypes=[mx.int32, mx.bool_],
                 )
                 counts = count_matrix(bins, lengths, starts, ng, columns)
@@ -545,39 +547,39 @@ inline void zone_unite(device atomic_int* parent, uint row, int a, int b, int ro
 
 
 @lru_cache(maxsize=64)
-def _zone_merge_kernel(
-    shape: tuple[int, ...], offsets: tuple[tuple[int, ...], ...],
-) -> MetalKernel:
+def _zone_merge_kernel(rank: int, offsets: tuple[tuple[int, ...], ...]) -> MetalKernel:
     """Compile the union-find kernel that links same-level masked neighbors into zones."""
-    width = prod(shape)
     neighbors = "\n".join(
-        f"{{ {neighbor_code(shape, offset, 'q')} if (q >= 0 && mask[row + q] && "
-        f"bins[row + q] == level) zone_unite(parent, row, int(position), q, {width}); }}"
+        f"{{ {neighbor_code(offset, rank, 'q')} if (q >= 0 && mask[row + q] && "
+        f"bins[row + q] == level) zone_unite(parent, row, int(position), q, cells); }}"
         for offset in offsets)
     return cast(MetalKernel, mx.fast.metal_kernel(
-        name="mlxradiomics_zone_merge", input_names=["bins", "mask"],
+        name="mlxradiomics_zone_merge", input_names=["bins", "mask", "dims"],
         output_names=["parent"], header=_ZONE_HEADER, atomic_outputs=True, source=f"""
+        {grid_code(rank)}
         uint t = thread_position_in_grid.x;
         if (t >= bins_shape[0] * bins_shape[1]) return;
-        uint position = t % {width}, row = t - position;
+        uint position = t % uint(cells), row = t - position;
         if (!mask[t]) return;
+        {coordinate_code(rank)}
         int level = bins[t];
         {neighbors}
         """,
     ))
 
 
-@lru_cache(maxsize=64)
-def _zone_root_kernel(width: int) -> MetalKernel:
+@lru_cache(maxsize=1)
+def _zone_root_kernel() -> MetalKernel:
     """Compile the kernel that labels each voxel with its zone's root position."""
     return cast(MetalKernel, mx.fast.metal_kernel(
-        name="mlxradiomics_zone_roots", input_names=["parent"], output_names=["labels"],
-        source=f"""
+        name="mlxradiomics_zone_roots", input_names=["parent", "dims"], output_names=["labels"],
+        source="""
+        const int width = dims[0];
         uint t = thread_position_in_grid.x;
         if (t >= parent_shape[0] * parent_shape[1]) return;
-        uint position = t % {width}, row = t - position;
+        uint position = t % uint(width), row = t - position;
         int x = int(position);
-        for (int p = parent[t]; p != {width}; p = parent[row + x]) x = p;
+        for (int p = parent[t]; p != width; p = parent[row + x]) x = p;
         labels[t] = x;
         """,
     ))
@@ -637,12 +639,13 @@ def zone_labels(
     position. Rows (ROIs or voxel neighborhoods) are labeled independently.
     """
     width = prod(shape)
-    parent = _zone_merge_kernel(shape, offsets)(
-        inputs=[bins, mask], grid=(bins.size, 1, 1), threadgroup=(256, 1, 1),
+    parent = _zone_merge_kernel(len(shape), offsets)(
+        inputs=[bins, mask, grid_input(shape)], grid=(bins.size, 1, 1), threadgroup=(256, 1, 1),
         output_shapes=[bins.shape], output_dtypes=[mx.int32], init_value=width,
     )[0]
-    return _zone_root_kernel(width)(
-        inputs=[parent], grid=(bins.size, 1, 1), threadgroup=(256, 1, 1),
+    return _zone_root_kernel()(
+        inputs=[parent, mx.array([width], dtype=mx.int32)],
+        grid=(bins.size, 1, 1), threadgroup=(256, 1, 1),
         output_shapes=[bins.shape], output_dtypes=[mx.int32],
     )[0]
 

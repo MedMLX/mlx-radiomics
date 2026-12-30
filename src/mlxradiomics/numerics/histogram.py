@@ -1,9 +1,15 @@
 """Integer pair histograms with MLX indexed addition or a shared Metal kernel."""
 
 from functools import lru_cache
-from math import prod
 from typing import cast
 
+from mlxradiomics.numerics.grid import (
+    coordinate_code,
+    grid_code,
+    grid_input,
+    inside_code,
+    step_code,
+)
 from mlxradiomics.numerics.protocols import IndexedAddition, MetalKernel
 from mlxradiomics.numerics.runtime import mx
 
@@ -16,25 +22,27 @@ _MAX_TILED_CELLS = 32 * 32
 
 
 @lru_cache(maxsize=32)
-def _tiled_metal_histogram(width: int, ng: int, columns: int) -> MetalKernel:
+def _tiled_metal_histogram(ng: int, columns: int) -> MetalKernel:
     """Accumulate a tile locally, then flush each occupied bin once to device memory.
 
     Every pair belongs to exactly one tile of one row. The local counters contain
     at most ``_TILE_PAIRS`` observations in total, so merging their uint32 counts
     is exact. The final uint32 histogram has the same count range as the direct
     kernel. Barriers include every lane, including lanes past the last valid pair.
+    ``ng`` and ``columns`` stay in the source because they size threadgroup storage.
     """
-    chunks = (width + _TILE_PAIRS - 1) // _TILE_PAIRS
     cells = ng * columns
     return cast(MetalKernel, mx.fast.metal_kernel(
         name="mlxradiomics_glcm_histogram_tiled",
-        input_names=["left", "right", "valid"], output_names=["counts"],
+        input_names=["left", "right", "valid", "dims"], output_names=["counts"],
         atomic_outputs=True,
         source=f"""
+            const ulong width = dims[0];
+            const uint chunks = dims[1];
             uint lane = thread_position_in_threadgroup.x;
             uint group = threadgroup_position_in_grid.x;
-            uint row = group / {chunks};
-            uint chunk = group % {chunks};
+            uint row = group / chunks;
+            uint chunk = group % chunks;
             threadgroup atomic_uint local_counts[{_HISTOGRAM_SHARDS * cells}];
             for (uint cell = lane; cell < {_HISTOGRAM_SHARDS * cells}; cell += 256) {{
                 atomic_store_explicit(&local_counts[cell], 0u, memory_order_relaxed);
@@ -44,8 +52,8 @@ def _tiled_metal_histogram(width: int, ng: int, columns: int) -> MetalKernel:
             ulong begin = ulong(chunk) * {_TILE_PAIRS};
             for (uint i = lane; i < {_TILE_PAIRS}; i += 256) {{
                 ulong position = begin + i;
-                if (position < {width}) {{
-                    ulong t = ulong(row) * {width} + position;
+                if (position < width) {{
+                    ulong t = ulong(row) * width + position;
                     if (valid[t]) {{
                         uint cell = (uint(left[t]) - 1u) * {columns} + uint(right[t]) - 1u;
                         atomic_fetch_add_explicit(
@@ -71,40 +79,29 @@ def _tiled_metal_histogram(width: int, ng: int, columns: int) -> MetalKernel:
 
 
 @lru_cache(maxsize=64)
-def _roi_histogram_kernel(
-    shape: tuple[int, ...], offsets: tuple[tuple[int, ...], ...], ng: int,
-) -> MetalKernel:
+def _roi_histogram_kernel(rank: int, offsets: tuple[tuple[int, ...], ...]) -> MetalKernel:
     """Count every admitted ROI direction directly from resident bins and mask."""
-    strides = tuple(prod(shape[axis + 1:]) for axis in range(len(shape)))
-    coordinates = "\n".join(
-        f"int c{axis} = int(position / {stride}) % {size};"
-        for axis, (stride, size) in enumerate(zip(strides, shape, strict=True))
-    )
     updates: list[str] = []
     for direction, offset in enumerate(offsets):
-        inside = " && ".join(
-            f"c{axis} + ({delta}) >= 0 && c{axis} + ({delta}) < {size}"
-            for axis, (delta, size) in enumerate(zip(offset, shape, strict=True)) if delta
-        )
-        step = sum(stride * delta for stride, delta in zip(strides, offset, strict=True))
         updates.append(f"""
-            if ({inside or 'true'}) {{
-                uint q = uint(int(position) + ({step}));
+            if ({inside_code(offset, rank)}) {{
+                uint q = uint(int(position) + ({step_code(offset)}));
                 if (mask[q]) {{
-                    uint index = ({direction}u * {ng}u + uint(gray)) * {ng}u
+                    uint index = ({direction}u * uint(ng) + uint(gray)) * uint(ng)
                                  + uint(bins[q] - 1);
                     atomic_fetch_add_explicit(&counts[index], 1u, memory_order_relaxed);
                 }}
             }}
         """)
     return cast(MetalKernel, mx.fast.metal_kernel(
-        name="mlxradiomics_roi_glcm_counts", input_names=["bins", "mask"],
+        name="mlxradiomics_roi_glcm_counts", input_names=["bins", "mask", "dims"],
         output_names=["counts"], atomic_outputs=True,
         source=f"""
+            {grid_code(rank, ("ng",))}
             uint position = thread_position_in_grid.x;
-            if (position >= {prod(shape)}u || !mask[position]) return;
+            if (position >= uint(cells) || !mask[position]) return;
             int gray = bins[position] - 1;
-            {coordinates}
+            {coordinate_code(rank)}
             {''.join(updates)}
         """,
     ))
@@ -120,27 +117,29 @@ def roi_histograms(
     each in-grid offset once; no direction has more than the grid's voxel count.
     The caller admits the count storage and keeps grids below 2**30 voxels.
     """
-    return _roi_histogram_kernel(tuple(bins.shape), offsets, ng)(
-        inputs=[mx.reshape(bins, (-1,)), mx.reshape(mask, (-1,))],
+    return _roi_histogram_kernel(bins.ndim, offsets)(
+        inputs=[mx.reshape(bins, (-1,)), mx.reshape(mask, (-1,)),
+                grid_input(tuple(bins.shape), ng)],
         grid=(bins.size, 1, 1), threadgroup=(256, 1, 1),
         output_shapes=[(len(offsets), ng, ng)], output_dtypes=[mx.uint32], init_value=0,
     )[0]
 
 
-@lru_cache(maxsize=32)
-def _metal_histogram(batch: int, width: int, ng: int, columns: int) -> MetalKernel:
+@lru_cache(maxsize=1)
+def _metal_histogram() -> MetalKernel:
     """Compile the atomic kernel counting valid ``(left, right)`` level pairs per row."""
     return cast(MetalKernel, mx.fast.metal_kernel(
         name="mlxradiomics_pair_histogram",
-        input_names=["left", "right", "valid"], output_names=["counts"],
+        input_names=["left", "right", "valid", "dims"], output_names=["counts"],
         atomic_outputs=True,
-        source=f"""
+        source="""
+            const size_t batch = dims[0], width = dims[1], ng = dims[2], columns = dims[3];
             size_t t = thread_position_in_grid.x;
-            if (t < {batch * width} && valid[t]) {{
-                size_t row = t / {width};
-                size_t index = (row * {ng} + left[t] - 1) * {columns} + right[t] - 1;
+            if (t < batch * width && valid[t]) {
+                size_t row = t / width;
+                size_t index = (row * ng + left[t] - 1) * columns + right[t] - 1;
                 atomic_fetch_add_explicit(&counts[index], 1u, memory_order_relaxed);
-            }}
+            }
         """,
     ))
 
@@ -184,13 +183,16 @@ def histogram(
             raise RuntimeError("Metal histogram requires Apple Metal")
         if 0 < ng * columns <= _MAX_TILED_CELLS and width >= _TILE_PAIRS:
             chunks = (width + _TILE_PAIRS - 1) // _TILE_PAIRS
-            return _tiled_metal_histogram(width, ng, columns)(
-                inputs=[left, right, valid], grid=(batch * chunks * 256, 1, 1),
+            return _tiled_metal_histogram(ng, columns)(
+                inputs=[left, right, valid, mx.array([width, chunks], dtype=mx.int64)],
+                grid=(batch * chunks * 256, 1, 1),
                 threadgroup=(256, 1, 1), output_shapes=[(batch, ng, columns)],
                 output_dtypes=[mx.uint32], init_value=0,
             )[0]
-        return _metal_histogram(batch, width, ng, columns)(
-            inputs=[left, right, valid], grid=(batch * width, 1, 1), threadgroup=(256, 1, 1),
+        return _metal_histogram()(
+            inputs=[left, right, valid,
+                    mx.array([batch, width, ng, columns], dtype=mx.int64)],
+            grid=(batch * width, 1, 1), threadgroup=(256, 1, 1),
             output_shapes=[(batch, ng, columns)], output_dtypes=[mx.uint32], init_value=0,
         )[0]
     rows = mx.arange(batch, dtype=mx.int32)[:, None]

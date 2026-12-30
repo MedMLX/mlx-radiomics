@@ -24,6 +24,7 @@ from mlxradiomics.features.texture import (
     zone_labels,
 )
 from mlxradiomics.imaging.preprocessing import directions
+from mlxradiomics.numerics.grid import grid_input
 from mlxradiomics.numerics.histogram import histogram, roi_histograms
 from mlxradiomics.numerics.protocols import IndexedAddition, IndexedMinimum, MetalKernel
 from mlxradiomics.numerics.runtime import evaluate, mx
@@ -145,8 +146,9 @@ def run_matrices(
         and 0 < prod(shape) < 2**30
         and len(offsets) * ng * columns * 4 <= _RESIDENT_COUNT_BYTES
     ):
-        counts = resident_run_kernel(shape, offsets, ng)(
-            inputs=[mx.reshape(bins, (-1,)), mx.reshape(mask, (-1,))],
+        counts = resident_run_kernel(len(shape), offsets)(
+            inputs=[mx.reshape(bins, (-1,)), mx.reshape(mask, (-1,)),
+                    grid_input(shape, ng, columns)],
             grid=(prod(shape), 1, 1), threadgroup=(256, 1, 1),
             output_shapes=[(len(offsets), ng, columns)], output_dtypes=[mx.uint32],
             init_value=0,
@@ -155,8 +157,8 @@ def run_matrices(
             yield TextureMatrix(counts[index : index + 1], voxels, resident=True)
         return
     for offset in offsets:
-        lengths, starts = run_kernel(shape, offset)(
-            inputs=[bins, mask],
+        lengths, starts = run_kernel(len(shape), offset)(
+            inputs=[bins, mask, grid_input(shape)],
             grid=(bins.size, 1, 1),
             threadgroup=(256, 1, 1),
             output_shapes=[bins.shape] * 2,

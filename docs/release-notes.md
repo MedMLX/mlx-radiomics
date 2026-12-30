@@ -1,5 +1,15 @@
 # Release notes
 
+## 1.5.2
+
+Makes the first extraction from each new scan much faster when it covers many organs.
+
+### Highlights
+- **Many organs in seconds.** The 93 default features for 63 organs in one abdominal CT now take 1–3 s instead of 21–28 s on an M5 Max, with identical values. Earlier versions recompiled GPU code for nearly every organ size.
+
+### Upgrade notes
+- **Removed `symmetric_eigenvalues`.** This internal helper in `mlxradiomics.numerics.eigen` was unused. Feature extraction does not need it.
+
 ## 1.5.1
 
 Fixes failed and slow shape features on large ROIs.

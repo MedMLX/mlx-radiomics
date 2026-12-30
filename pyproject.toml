@@ -27,7 +27,7 @@ keywords = [
   "feature-extraction",
 ]
 name = "mlxradiomics"
-version = "1.5.1"
+version = "1.5.2"
 description = "Extract radiomics features and voxel maps on the Apple Silicon GPU with native MLX"
 readme = "README.md"
 requires-python = ">=3.13,<3.15"
@@ -50,7 +50,7 @@ authors = [
 
 [project.urls]
 Homepage = "https://medmlx.org"
-Documentation = "https://github.com/MedMLX/mlx-radiomics/blob/v1.5.1/README.md"
+Documentation = "https://github.com/MedMLX/mlx-radiomics/blob/v1.5.2/README.md"
 Repository = "https://github.com/MedMLX/mlx-radiomics"
 Issues = "https://github.com/MedMLX/mlx-radiomics/issues"
 MedMLX = "https://github.com/MedMLX/medmlx"
@@ -81,6 +81,7 @@ packages = ["src/mlxradiomics"]
 [tool.uv]
 environments = ["sys_platform == 'darwin' and platform_machine == 'arm64'"]
 required-environments = ["sys_platform == 'darwin' and platform_machine == 'arm64'"]
+constraint-dependencies = ["filelock>=4.3.0"]
 
 [tool.ruff]
 target-version = "py313"
