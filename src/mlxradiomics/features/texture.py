@@ -14,7 +14,7 @@ from typing import cast
 
 from mlxradiomics.config.settings import Settings
 from mlxradiomics.features.distributions import ngtdm_statistics, size_statistics
-from mlxradiomics.features.sparse_size import sparse_size_statistics, use_sparse_size
+from mlxradiomics.features.sparse_size import sparse_size_statistics
 from mlxradiomics.imaging.preprocessing import directions
 from mlxradiomics.numerics.grid import (
     coordinate_code,
@@ -27,7 +27,6 @@ from mlxradiomics.numerics.histogram import histogram
 from mlxradiomics.numerics.protocols import IndexedAddition, MetalKernel
 from mlxradiomics.numerics.reduction import directional_mean
 from mlxradiomics.numerics.runtime import evaluate, mx, trim_cache
-from mlxradiomics.numerics.sparse_counts import coordinate_counts
 
 
 def neighbor_code(offset: tuple[int, ...], rank: int, name: str) -> str:
@@ -321,7 +320,7 @@ def neighborhood_statistics(
         selected = tuple(name.removeprefix("ngtdm_") for name in settings.features
                          if name.startswith("ngtdm_"))
         output.update({f"ngtdm_{k}": v for k, v in ngtdm_statistics(
-            occurrences, differences, selected,
+            occurrences, differences, selected, window_size=None if queue_levels else bins.shape[1],
         ).items()})
     return output
 
@@ -604,25 +603,19 @@ def zone_statistics(
     Returns:
         ``glszm_*`` arrays ``(batch,)``.
     """
-    width = prod(shape)
-    ids = mx.broadcast_to(mx.arange(width, dtype=mx.int32)[None, :], bins.shape)
-    labels = zone_labels(bins, mask, shape, directions(shape, replace(settings, distances=(1,))))
-    rows = mx.arange(bins.shape[0], dtype=mx.int32)[:, None]
-    indexes = mx.reshape(rows * width + labels, (-1,))
-    storage = mx.zeros((bins.size,), dtype=mx.int32)
-    sizes = cast(IndexedAddition, storage.at[indexes]).add(mx.reshape(mask.astype(mx.int32), (-1,)))
-    sizes = mx.reshape(sizes, bins.shape)
-    maximum_size = width if fixed_columns else max(1, int(cast(int, mx.max(sizes).item())))
+    from mlxradiomics.features.matrices import zone_matrix
+
+    matrix = zone_matrix(bins, mask, shape, ng, settings, fixed_columns=fixed_columns)
     selected = tuple(name.removeprefix("glszm_") for name in settings.features
                      if name.startswith("glszm_"))
-    starts = mask & (ids == labels)
-    if not fixed_columns and use_sparse_size(ng, maximum_size):
-        keys, counts = coordinate_counts(*valid_cells(bins, sizes, starts), maximum_size)
-        return {f"glszm_{k}": value for k, value in sparse_size_statistics(
-            keys, counts, maximum_size, "glszm", selected, coalesced=True,
-        ).items()}
-    counts = count_matrix(bins, sizes, starts, ng, maximum_size)
-    return {f"glszm_{k}": v for k, v in size_statistics(counts, "glszm", selected).items()}
+    if matrix.cell_keys is not None:
+        assert matrix.column_count is not None
+        values = sparse_size_statistics(
+            matrix.cell_keys, matrix.counts, matrix.column_count, "glszm", selected, coalesced=True,
+        )
+    else:
+        values = size_statistics(matrix.counts, "glszm", selected)
+    return {f"glszm_{key}": value for key, value in values.items()}
 
 
 def zone_labels(

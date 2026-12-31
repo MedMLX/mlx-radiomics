@@ -218,20 +218,24 @@ def size_statistics(
 
 def _large_ngtdm_pair_sums(
     n: mx.array, s: mx.array, p: mx.array, selected: Collection[str],
-    total: mx.array | None = None,
+    total: mx.array | None = None, *, window_size: int | None = None,
 ) -> dict[str, mx.array]:
     """Compute occupied-level NGTDM pair sums in O(Ng) / O(Ng log Ng) and symmetric tiles.
 
     Zero-count columns contribute no pairs. GPU sorting/gathering removes their
-    storage while keeping the original integer gray-level indices. One host scalar
-    read sizes the compact arrays; all numerical feature work remains on Metal.
+    storage while keeping the original integer gray-level indices. A voxel window
+    bounds the occupied count without a host read. Larger domains use the observed
+    maximum to avoid looping over empty tiles.
     Contrast and Strength reduce analytically to O(Ng) centered sums, Busyness uses
     an O(Ng log Ng) sorted exact-integer gap sum, and Complexity evaluates only the
     upper triangle of bounded Metal tiles.
     """
     present = n > 0
     occupied = sum_rows(present.astype(mx.int32))
-    width = max(1, cast(int, mx.max(occupied).item()))
+    width = (
+        window_size if window_size is not None and window_size <= 1024
+        else max(1, cast(int, mx.max(occupied).item()))
+    )
     original = mx.arange(n.shape[1], dtype=mx.int32)[None, :]
     order = mx.argsort(mx.where(present, original, n.shape[1]), axis=1)[:, :width]
     n = mx.take_along_axis(n, order, axis=1)
@@ -319,16 +323,16 @@ def _large_ngtdm_pair_sums(
 
 def ngtdm_statistics(
     n: mx.array, s: mx.array, selected: Collection[str] | None = None, *,
-    total_count: mx.array | None = None,
+    total_count: mx.array | None = None, window_size: int | None = None,
 ) -> dict[str, mx.array]:
     """Compute selected NGTDM features from per-gray-level neighborhood statistics.
 
     ``n`` is an integer ``(batch, Ng)`` array of eligible-center occurrences, and ``s``
     contains corresponding float32 absolute neighborhood-difference sums. Optional
     ``total_count`` reuses their exact row population. A caller-selected subset avoids
-    constructing unrelated pair graphs. Lattices above 1,024 levels use bounded
-    occupied-level tiles with their original indices; smaller lattices use dense
-    pair reductions.
+    constructing unrelated pair graphs. Lattices above 1,024 levels or twice the
+    number of voxels in a local window use occupied-level tiles. Below that threshold
+    dense pairs fit the planner's 64 bytes per level per window voxel.
 
     No eligible centers gives NaN. A constant eligible region has infinite Coarseness,
     zero Contrast/Complexity, and undefined Busyness/Strength; positive-over-zero ratios
@@ -353,9 +357,11 @@ def ngtdm_statistics(
             defined, mx.where(ps > 0, 1 / ps, float("inf")), float("nan"),
         )
     if requested - {"Coarseness"}:
-        bounded_pairs = (
-            _large_ngtdm_pair_sums(n, s, p, requested, total=total) if n.shape[1] > 1024 else None
-        )
+        bounded_pairs = None
+        if n.shape[1] > 1024 or (window_size is not None and n.shape[1] > 2 * window_size):
+            bounded_pairs = _large_ngtdm_pair_sums(
+                n, s, p, requested, total=total, window_size=window_size,
+            )
         levels = mx.arange(1, n.shape[1] + 1, dtype=mx.float32)[None, :]
         present = n > 0
         pi, pj = p[:, :, None], p[:, None, :]

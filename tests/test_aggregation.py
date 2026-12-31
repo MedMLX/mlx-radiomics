@@ -22,7 +22,7 @@ from mlxradiomics.config.settings import (
 from mlxradiomics.features.aggregation import aggregated_texture_statistics
 from mlxradiomics.numerics.runtime import array_from_bool, mx
 from mlxradiomics.voxel.storage import voxel_map_store
-from mlxradiomics.workflows.engine import extract as extract_original
+from mlxradiomics.workflows.engine import extract_with_shape_mask as extract_original
 from mlxradiomics.workflows.extraction import extract
 
 type Counts = Counter[tuple[int, int]]

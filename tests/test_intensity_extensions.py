@@ -11,7 +11,7 @@ from radiomics_reference.real_images import hcc_background, hcc_crop, hcc_patch
 from mlxradiomics import Settings
 from mlxradiomics.config.settings import IVH, LOCAL_INTENSITY
 from mlxradiomics.voxel.storage import voxel_map_store
-from mlxradiomics.workflows.engine import extract as extract_original
+from mlxradiomics.workflows.engine import extract_with_shape_mask as extract_original
 from mlxradiomics.workflows.extraction import extract
 
 

@@ -1,6 +1,7 @@
 """The medmlx runner end to end, and its argument rejection."""
 
 import csv
+import errno
 import json
 import os
 import signal
@@ -239,7 +240,7 @@ def test_run_rejects_unsafe_targets_before_extraction(
     def forbidden_extraction(*args: object, **kwargs: object) -> Never:
         raise AssertionError("unsafe targets must be rejected before extraction")
 
-    monkeypatch.setattr("mlxradiomics.workflows.engine.extract", forbidden_extraction)
+    monkeypatch.setattr("mlxradiomics.workflows.reporting.extract", forbidden_extraction)
     with pytest.raises(InvalidInputError, match="output|aliases"):
         run(image_path=image, mask_path=mask, output_dir=output,
             params=None if problem == "params_alias" else MEAN,
@@ -308,6 +309,46 @@ def test_run_rolls_back_partial_publication(
     else:
         assert {path: path.read_bytes() for path in (data, metadata) if path.exists()} == previous
         assert not list(output.glob(".mlxradiomics-*"))
+
+
+@pytest.mark.parametrize("overwrite", [False, True])
+@pytest.mark.parametrize("fail", [False, True])
+def test_publication_without_hard_links(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, overwrite: bool, fail: bool,
+) -> None:
+    from mlxradiomics.workflows.publication import Publication
+
+    data, report = tmp_path / "features.csv", tmp_path / "features.json"
+    if overwrite:
+        data.write_bytes(b"old")
+        report.write_bytes(b"old report")
+    publication = Publication.create(tmp_path)
+    publication.stage(data).write_bytes(b"new")
+    staged = publication.stage(report)
+    staged.write_bytes(b"new report")
+
+    def unsupported(*args: object, **kwargs: object) -> Never:
+        raise OSError(errno.ENOTSUP, "hard links unavailable")
+
+    monkeypatch.setattr(os, "link", unsupported)
+    if fail:
+        if overwrite:
+            staged.unlink()
+            with pytest.raises(FileNotFoundError):
+                publication.publish(overwrite=True)
+            assert data.read_bytes() == b"old"
+            assert report.read_bytes() == b"old report"
+        else:
+            report.write_bytes(b"other writer")
+            with pytest.raises(InvalidInputError, match="already exists"):
+                publication.publish(overwrite=False)
+            assert not data.exists()
+            assert report.read_bytes() == b"other writer"
+    else:
+        publication.publish(overwrite=overwrite)
+        assert data.read_bytes() == b"new"
+        assert report.read_bytes() == b"new report"
+    assert not publication.root.exists()
 
 
 _PUBLICATION_SIGNAL_SCRIPT = """
@@ -419,6 +460,20 @@ def test_run_publication_handles_process_signals_without_mixing_outputs(
     else:
         assert metadata.is_file() and data.is_file()
     assert not list(output.glob(".mlxradiomics-*"))
+
+
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_run_rejects_blank_paths(
+    tmp_path: Path, blank: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    image, mask = _write_pair(tmp_path / "inputs")
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(InvalidInputError, match="params_path"):
+        run(image_path=image, mask_path=mask, output_dir="out", params_path=blank)
+    with pytest.raises(InvalidInputError, match="output_dir"):
+        run(image_path=image, mask_path=mask, output_dir=blank, params=MEAN)
+    assert not (tmp_path / "out").exists()
+    assert not (tmp_path / "features.json").exists()
 
 
 def test_run_refuses_a_concurrent_call_to_the_same_directory(

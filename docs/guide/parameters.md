@@ -29,11 +29,25 @@ featureClass:
 
 ## Image types
 
-`imageType` keys: `Original`, `Square`, `SquareRoot`, `Logarithm`, `Exponential`,
-`Gradient`, `Wavelet`, `LoG`, `LBP2D`, `LBP3D`, `Mean`, `Laws`, `Gabor`,
-`SeparableWavelet`, `Simoncelli` (alias `NonseparableWavelet`) and `Riesz`.
+Use the image type as the key and put its overrides in the mapping below it.
+An empty mapping (`{}`) selects the defaults when the filter has no required inputs.
 
-{func}`~mlxradiomics.config.parameters.parse_params` documents every per-filter key.
+| Image type | Accepted overrides |
+| --- | --- |
+| `Original`, `Square`, `SquareRoot`, `Logarithm`, `Exponential`, `Gradient`, `LBP2D`, `LBP3D` | None |
+| `Wavelet` | `wavelet`, `level`, `start_level` |
+| `LoG` | `sigma` (required), `kernel`, `cutoff`, `padding`, `constant`, `planar` |
+| `Mean` | `support`, `padding`, `constant`, `planar` |
+| `Laws` | `kernel`, `padding`, `constant`, `pooling`, `energy_distance` |
+| `Gabor` | `sigma` (required), `wavelength` (required), `theta` (required), `gamma`, `response`, `pooling`, `slice_axis`, `padding`, `constant` |
+| `SeparableWavelet` | `wavelet`, `bands` (required), `level`, `padding`, `constant`, `pooling`, `planar` |
+| `Simoncelli` (alias `NonseparableWavelet`) | `levels`, `padding`, `grid`, `planar` |
+| `Riesz` | `base`, `orders` (required), `log_sigma` (required for LoG), `log_cutoff`, `simoncelli_levels`, `padding`, `constant`, `grid`, `steering`, `tensor_sigma` |
+
+Configure gradient and LBP under `setting` with `gradientUseSpacing`, `lbp2DRadius`,
+`lbp2DSamples`, `lbp2DMethod`, `force2Ddimension`, `lbp3DLevels`,
+`lbp3DIcosphereRadius` and `lbp3DIcosphereSubdivision`.
+
 {mod}`mlxradiomics.config.transforms` documents the typed filter options. See
 [Conventions](python-api.md#conventions) for the corresponding definition settings.
 

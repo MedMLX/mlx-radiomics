@@ -387,19 +387,26 @@ def test_parameter_file_parses_riesz_and_simoncelli_grid_controls() -> None:
     assert transforms.simoncelli.grid is FourierGrid.CENTERED
 
 
+@pytest.mark.parametrize(("key", "value"), [
+    ("maskExtrapolation", "nearest"), ("splineBoundary", "mirror"),
+])
+def test_parameter_file_rejects_python_only_grid_controls(key: str, value: str) -> None:
+    with pytest.raises(ValueError, match=key):
+        parse_params({"setting": {key: value}}, ndim=3)
+
+
 def test_parameter_file_sets_each_convention() -> None:
     params = {"setting": {
         "covarianceDivisor": "n", "ellipsoidArea": "exact", "kurtosis": "raw",
         "zeroVarianceMoments": "nan", "ngtdmSingularCases": "unadjusted",
         "neighborhoodSupport": "distances", "binOrigin": "zero-lattice",
-        "constantRoiBin": "middle", "maskExtrapolation": "nearest", "splineBoundary": "mirror",
+        "constantRoiBin": "middle",
     }}
     parsed = settings_from_params(params)
     assert parsed == Settings(
         covariance_divisor="n", ellipsoid_area="exact", kurtosis="raw",
         zero_variance_moments="nan", ngtdm_singular_cases="unadjusted",
         neighborhood_support="distances", bin_origin="zero-lattice", constant_roi_bin="middle",
-        mask_extrapolation="nearest", spline_boundary="mirror",
     )
     parsed.validate(3)
     assert settings_from_params({"setting": {"kurtosis": "raw"}}) == Settings(kurtosis="raw")

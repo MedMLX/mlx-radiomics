@@ -14,9 +14,7 @@ from __future__ import annotations
 
 from collections.abc import Generator, Sequence
 from dataclasses import dataclass, field, replace
-from fractions import Fraction
 from itertools import product
-from math import ceil
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
@@ -260,15 +258,21 @@ def _resample(
     return result_image, resampler.Execute(mask)
 
 
+# Stored spacings are rounded: binary64 0.8 and a float32 NIfTI 1.2 both lie slightly above
+# their decimal value. Extents this close to a whole number of voxels count as whole.
+_GRID_TOLERANCE = 1e-3
+
+
 def _ibsi_grid(
     image: sitk.Image, spacing: tuple[float, ...],
 ) -> tuple[NDArray[np.int64], NDArray[np.float64], NDArray[np.float64]]:
     """Return the centered IBSI grid as ITK-order size, spacing and world origin.
 
     ``spacing`` follows NumPy array-axis order; a zero entry keeps the source spacing. The
-    per-axis size is ``ceil(n * s / s_b)`` on the exact supplied binary64 spacing ratios.
-    The origin is shifted so the grids share a physical center, with the index-space
-    offset rotated by the image direction:
+    per-axis size is ``ceil(n * s / s_b)``, at least 1. An extent up to 0.001 voxel above a
+    whole number does not add a voxel, and a target that would keep the size to within that
+    tolerance keeps the source spacing. The origin is shifted so the grids share a physical
+    center, with the index-space offset rotated by the image direction:
 
     ``origin_b = origin_a + D @ ((s_a (n_a - 1) - s_b (n_b - 1)) / 2)``.
     """
@@ -276,14 +280,10 @@ def _ibsi_grid(
     size = np.asarray(image.GetSize(), dtype=np.float64)
     source = np.asarray(image.GetSpacing(), dtype=np.float64)
     target = np.asarray(spacing[::-1], dtype=np.float64)
-    kept = (target == 0) | (target == source)
-    target = np.where(kept, source, target)
-    # Round only the final rational extent. Floating multiplication/division can move
-    # an exact integer above its boundary; an epsilon would erase real fractional cells.
-    shape = np.asarray([
-        ceil(int(n) * Fraction(float(s)) / Fraction(float(t)))
-        for n, s, t in zip(size, source, target, strict=True)
-    ], dtype=np.int64)
+    target = np.where(target == 0, source, target)
+    extent = size * source / target
+    target = np.where(np.abs(extent - size) <= _GRID_TOLERANCE, source, target)
+    shape = np.maximum(np.ceil(extent - _GRID_TOLERANCE), 1).astype(np.int64)
     direction = np.asarray(image.GetDirection(), dtype=np.float64).reshape(dimension, dimension)
     offset = (source * (size - 1) - target * (shape - 1)) / 2
     origin = np.asarray(image.GetOrigin(), dtype=np.float64) + direction @ offset

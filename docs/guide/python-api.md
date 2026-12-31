@@ -164,8 +164,11 @@ For example, `Settings(bin_width=25.0, kurtosis="raw", covariance_divisor="n")`
 selects the raw fourth-moment ratio and population covariance while retaining
 the other defaults. The matching parameter-file keys are `covarianceDivisor`,
 `ellipsoidArea`, `kurtosis`, `zeroVarianceMoments`, `ngtdmSingularCases`,
-`neighborhoodSupport`, `binOrigin`, `constantRoiBin`, `maskExtrapolation` and
-`splineBoundary`. Conventions that have no alternative are not settings: the gray-level
+`neighborhoodSupport`, `binOrigin` and `constantRoiBin`. Use the Python API for
+`mask_extrapolation` and `spline_boundary`. Both apply only when
+`ImageSettings.ibsi_interpolation` is set.
+
+The gray-level
 count of normalized inverse difference and moment is the number of
 discretization bins, histogram mode ties choose the bin closest to the mean and
 then the lower bin, and the Simoncelli/Riesz frequency grid is the `grid`

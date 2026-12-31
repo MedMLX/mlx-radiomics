@@ -39,6 +39,7 @@ from mlxradiomics.workflows.extraction import extract
 from mlxradiomics.workflows.publication import (
     Publication,
     check_output_replacement,
+    output_directory,
     output_lock,
     prepare_output_targets,
     reclaim_stale_staging,
@@ -214,7 +215,7 @@ def publish_report(
         layout = _map_layout(reference, settings, transforms) if voxel else {}
     except ValueError as error:
         raise InvalidInputError(str(error)) from error
-    directory = Path(output_dir).expanduser().resolve()
+    directory = output_directory(output_dir)
     if directory.exists() and not directory.is_dir():
         raise InvalidInputError(f"output_dir is not a directory: {directory}")
     report = directory / "features.json"

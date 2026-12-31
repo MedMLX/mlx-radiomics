@@ -36,9 +36,8 @@ license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 dependencies = [
   "numpy>=2.0,<3",
   "mlx>=0.32.5,<0.34; platform_system == 'Darwin' and platform_machine == 'arm64'",
-  "medmlx-core>=0.3.8,<0.4",
+  "medmlx-core>=0.3.9,<0.4",
   "nibabel>=5.3,<6",
-  "isal>=1.9.1,<2",
   "SimpleITK>=2.5.6,<3",
   "PyYAML>=6,<7",
   "scipy>=1.16.3,<2",
@@ -56,7 +55,7 @@ Issues = "https://github.com/MedMLX/mlx-radiomics/issues"
 MedMLX = "https://github.com/MedMLX/medmlx"
 
 [project.optional-dependencies]
-lbp = ["scipy>=1.16.3,<2", "trimesh==4.9.0"]
+lbp = ["trimesh==4.9.0"]
 viz = ["matplotlib>=3.10,<4"]
 
 [project.entry-points."medmlx.models"]

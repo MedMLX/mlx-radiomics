@@ -45,7 +45,7 @@ def wavelet_filters(name: str) -> Wavelet:
         raise ValueError("invalid wavelet table schema")
     data = cast(Mapping[str, object], raw)
     tables = data.get("wavelets")
-    if data.get("schema_version") != 1 or not isinstance(tables, dict):
+    if not isinstance(tables, dict):
         raise ValueError("invalid wavelet table schema")
     table = cast(Mapping[str, object], tables).get(name)
     if not isinstance(table, dict):

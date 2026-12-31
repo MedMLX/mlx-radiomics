@@ -267,8 +267,9 @@ class Settings:
             range and any outlier-sigma window); otherwise they use the original label
             mask.
         label: Mask value selecting the ROI; the mask is compared by equality.
-        distances: GLCM, GLDM and NGTDM neighbor distances. Each is a Chebyshev
-            (maximum-norm) distance in voxels, so distance 1 in 3-D gives 26 neighbors.
+        distances: GLCM neighbor distances in voxels (Chebyshev distance, so distance 1
+            in 3-D gives 26 neighbors). GLDM and NGTDM use these distances only with
+            ``neighborhood_support="distances"``. By default they use ``neighborhood_radius``.
             GLRLM and GLSZM always use distance 1, as PyRadiomics does.
         symmetrical_glcm: Add each GLCM to its transpose before computing features.
         force2d_axis: If set, neighbor directions stay in the plane perpendicular to this
@@ -291,9 +292,8 @@ class Settings:
             gray-level cap; indices must still fit the backend's signed 32-bit range.
             This setting does not constrain features that do not use discretization.
         features: Names from ``FEATURES``. The default is the original 93-feature selection;
-            shape features must be listed explicitly. Voxel-mode MCC keeps this
-            selection and returns NaN at non-flat centers with an empty retained
-            GLCM direction; it does not abort the remaining features or centers.
+            shape features must be listed explicitly. Voxel-mode MCC averages only
+            defined GLCM directions and returns NaN when none are defined.
         covariance_divisor: Divisor of the voxel-center covariance behind the
             shape principal axes and the approximate-enclosing-ellipsoid semi-axes:
             ``"n-1"`` (IBSI, default) or ``"n"`` (PyRadiomics). A single voxel keeps zero

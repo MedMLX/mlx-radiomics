@@ -35,6 +35,11 @@ def _case(root: Path, case_id: str, offset: int) -> dict[str, str]:
     }
 
 
+def test_study_rejects_blank_output_before_building_case_paths(tmp_path: Path) -> None:
+    with pytest.raises(InvalidInputError, match="output_dir"):
+        run_study([_case(tmp_path, "case", 0)], " ", params=MEAN)
+
+
 def test_study_runs_every_case_and_label_independently(tmp_path: Path) -> None:
     cases = [_case(tmp_path / "inputs", "case-a", 0), _case(tmp_path / "inputs", "case-b", 20)]
     outcomes = run_study(cases, tmp_path / "out", labels=(1, 2), params=MEAN)

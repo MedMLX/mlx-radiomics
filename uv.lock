@@ -216,17 +216,6 @@ wheels = [
 ]
 
 [[package]]
-name = "isal"
-version = "1.9.1"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/16/43/6cf9c6b2e80f02fb7bd809ab91496cc4bd1f9145bd3a5a312a91d76af8be/isal-1.9.1.tar.gz", hash = "sha256:d210dca02a689ef2af709d2c62d2daac2e36b5d2fa06e6dc0d023c83fee77e91", size = 4255817, upload-time = "2026-11-03T16:15:59.857Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/5a/d3/454b2f0bad429556803a702c8719cc8141712880a1d048fac3a8518cea8a/isal-1.9.1-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:a2059238d509c871d181c13dd3e027936b2cec0275838aa2b12fd8deddbb2af8", size = 242493, upload-time = "2026-11-03T16:14:42.665Z" },
-    { url = "https://files.pythonhosted.org/packages/79/2d/830203c25cd415ac58cda9dd76f05284004a6a12a0a9eb7199e9b3a01e74/isal-1.9.1-cp314-cp314-macosx_11_0_arm64.whl", hash = "sha256:6e4d805424994065b74f1d382e19085c0e3920d1a3860d769d1152fe12bc8b98", size = 242473, upload-time = "2026-11-03T16:14:53.392Z" },
-    { url = "https://files.pythonhosted.org/packages/6b/15/040b612a1290568a93e4f2bcab5be219b88c0b7e9a9e59f9a28f1c06325f/isal-1.9.1-cp314-cp314t-macosx_11_0_arm64.whl", hash = "sha256:f891ff8ec9bb5596e6af7e37fc1acf0874542f03d4ab3942f988077f6663e25f", size = 243877, upload-time = "2026-11-03T16:15:05.071Z" },
-]
-
-[[package]]
 name = "kiwisolver"
 version = "1.5.1"
 source = { registry = "https://pypi.org/simple" }
@@ -335,7 +324,6 @@ name = "mlxradiomics"
 version = "1.5.2"
 source = { editable = "." }
 dependencies = [
-    { name = "isal" },
     { name = "medmlx-core" },
     { name = "mlx" },
     { name = "nibabel" },
@@ -347,7 +335,6 @@ dependencies = [
 
 [package.optional-dependencies]
 lbp = [
-    { name = "scipy" },
     { name = "trimesh" },
 ]
 viz = [
@@ -368,15 +355,13 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "isal", specifier = ">=1.9.1,<2" },
     { name = "matplotlib", marker = "extra == 'viz'", specifier = ">=3.10,<4" },
-    { name = "medmlx-core", specifier = ">=0.3.8,<0.4" },
+    { name = "medmlx-core", specifier = ">=0.3.9,<0.4" },
     { name = "mlx", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'", specifier = ">=0.32.5,<0.34" },
     { name = "nibabel", specifier = ">=5.3,<6" },
     { name = "numpy", specifier = ">=2.0,<3" },
     { name = "pyyaml", specifier = ">=6,<7" },
     { name = "scipy", specifier = ">=1.16.3,<2" },
-    { name = "scipy", marker = "extra == 'lbp'", specifier = ">=1.16.3,<2" },
     { name = "simpleitk", specifier = ">=2.5.6,<3" },
     { name = "trimesh", marker = "extra == 'lbp'", specifier = "==4.9.0" },
 ]

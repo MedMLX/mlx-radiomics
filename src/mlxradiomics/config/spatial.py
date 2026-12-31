@@ -28,13 +28,14 @@ class IbsiInterpolation:
     """Explicit IBSI interpolation settings for the file-based extraction and export workflows.
 
     Implements the interpolation grid of the IBSI reference-data configurations: the
-    per-axis dimension is ``ceil(n * spacing / target)``, the grid is centered on the source
-    grid so both share a physical center, and the full grid is retained (no ROI crop or
-    pad). The intensity image is interpolated in float64, linearly by default; keeping
-    slice centers unchanged makes configuration B effectively bilinear within each slice.
-    ``BSPLINE`` selects SimpleITK's cubic B-spline (order 3), which uses ITK's internal
-    mirror boundary conditions. Both image interpolators use the nearest source intensity
-    rather than a fill value for transformed points outside the source-domain buffer. The
+    per-axis dimension is ``ceil(n * spacing / target)``, ignoring a remainder of up to 0.001
+    voxel left by rounded spacings. The grid is centered on the source grid so both share a
+    physical center. The full grid is retained without cropping or padding. The intensity
+    image is interpolated in float64, linearly by default. Keeping slice centers
+    unchanged makes configuration B effectively bilinear within each slice.
+    ``BSPLINE`` selects cubic B-spline interpolation with edge replication by default.
+    Set ``Settings.spline_boundary="mirror"`` for ITK's mirror boundary conditions.
+    Outside the source buffer, both interpolators use the nearest source intensity. The
     ROI mask is always interpolated linearly as float32 occupancy and binarized at
     ``mask_threshold``, independently of the image interpolator, so its voxels are exactly
     ``label`` or 0. The selected label is binarized before interpolation; other labels

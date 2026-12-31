@@ -15,10 +15,6 @@ Python directly; pass `PYTHON=/path/to/python` to use another existing environme
 live in `pyproject.toml`. Independent mathematical checks in the tests use NumPy,
 SciPy, scikit-image, PyWavelets and SimpleITK.
 
-The development group and the optional `lbp` extra pin different SciPy releases,
-so install the extra with `UV_PROJECT_ENVIRONMENT=.venv-lbp uv sync --locked --no-dev --extra lbp`.
-Run LBP3D analyses with `.venv-lbp/bin/python`.
-
 ## Official IBSI benchmarks
 
 Use a dedicated cache directory for the public IBSI data. Run these commands

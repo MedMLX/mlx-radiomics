@@ -12,7 +12,7 @@ from radiomics_reference.real_images import hcc_patch
 
 from mlxradiomics import ImageType, Result, Settings, TransformSettings, export, extract
 from mlxradiomics.imaging.io import read_image
-from mlxradiomics.workflows.engine import extract as extract_original
+from mlxradiomics.workflows.engine import extract_with_shape_mask as extract_original
 
 # Two finite ROI voxels over a background that a whole-image finite check rejects.
 IMAGE, _, _ = hcc_patch((2, 2))

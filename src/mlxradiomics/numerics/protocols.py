@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from typing import TYPE_CHECKING, Protocol
 
+from medmlx_core.typing import MetalKernel as MetalKernel
+
 if TYPE_CHECKING:
-    from mlx.core import Dtype, Stream, array
+    from mlx.core import array
 
 
 class IndexedAddition(Protocol):
@@ -22,22 +23,4 @@ class IndexedMinimum(Protocol):
 
     def minimum(self, value: array) -> array:
         """Return a copy holding the minimum of each indexed position and ``value``."""
-        ...
-
-
-class MetalKernel(Protocol):
-    """A compiled ``mx.fast.metal_kernel``."""
-
-    def __call__(
-        self,
-        *,
-        inputs: Sequence[array],
-        grid: tuple[int, int, int],
-        threadgroup: tuple[int, int, int],
-        output_shapes: Sequence[tuple[int, ...]],
-        output_dtypes: Sequence[Dtype],
-        init_value: float | None = None,
-        stream: Stream | None = None,
-    ) -> list[array]:
-        """Dispatch the kernel over ``grid`` and return its outputs."""
         ...

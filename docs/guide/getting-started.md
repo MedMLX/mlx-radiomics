@@ -13,8 +13,8 @@ source .venv/bin/activate
 uv pip install "mlxradiomics>=1.5.2"
 ```
 
-Install `"mlxradiomics[lbp]"` to compute LBP3D derived images; it adds SciPy and
-trimesh for the spherical sampling geometry.
+Install `"mlxradiomics[lbp]"` for LBP3D derived images. This adds trimesh for
+the spherical sampling geometry.
 
 ## Extract ROI features
 

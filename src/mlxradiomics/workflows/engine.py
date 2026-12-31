@@ -59,68 +59,14 @@ def extract(
     voxel_sink: VoxelSink | None = None,
     map_dtype: MapDtype = "float64",
 ) -> Result:
-    """Extract original-image features from aligned arrays (NumPy axis order).
+    """Extract original-image features, trimming the Metal cache after a standalone call.
 
-    Internal engine behind :func:`mlxradiomics.workflows.extraction.extract`, which
-    adds derived images, sinks per image and the public contract. Host preprocessing
-    bins in float64; feature arithmetic uses float32 on Metal. This function does not
-    resample or filter images. GLCM features average only the directions with a pair
-    at that sample. MCC averages only directions with at least two occupied row and
-    column gray levels in their local matrices; it is NaN when none qualify, including
-    empty and flat regions. Map backgrounds are 0.
-
-    Args:
-        image: 2-D or 3-D integer or float array, in the image's own intensity units (HU
-            for CT). Axes follow NumPy order, so ``spacing`` has one entry per array axis.
-        mask: Bool or integer array of the same shape. Voxels equal to ``settings.label``
-            form the ROI.
-        settings: Feature selection and preprocessing; defaults to ``Settings()`` (all 93
-            non-shape features, bin width 25, label 1).
-        spacing: Voxel spacing per array axis, finite and positive, in mm for physical
-            results. Defaults to 1.0 per axis. It scales shape features and TotalEnergy
-            (the spacing product is voxel volume in 3-D, pixel area in 2-D); texture
-            features do not use it.
-        voxel: False for one value per feature over the ROI. True for a map per feature,
-            computed in a ``(2 * kernel_radius + 1)``-wide neighborhood around each ROI
-            voxel (shape features are unavailable).
-        histogram_method: ``"mlx"`` or ``"metal"``, the GLCM counting route; see
-            ``histogram.histogram``.
-        voxel_sink: Optional batch consumer, valid only in voxel mode. Receives
-            ``(centers, features)`` after evaluation: int32 NumPy-order coordinates of
-            shape ``(batch, ndim)`` and float32 arrays of shape ``(batch,)`` keyed
-            ``original_<family>_<Name>``. No full maps are allocated and the returned
-            ``features`` mapping is empty. Sink exceptions propagate.
-        map_dtype: Retained-map storage; defaults to float64. Float32 retains the same
-            evaluated float32 batch values using half the map payload.
-
-    Returns:
-        A ``Result`` with keys ``original_<family>_<Name>``, or an empty feature mapping
-        when ``voxel_sink`` consumes the batches (see ``Result``).
-
-    Raises:
-        ValueError: If the method, settings, image, mask or spacing are invalid or
-            unsupported: the label is absent, the gray-level count exceeds
-            ``max_gray_levels``, voxel mode has fewer than two ROI voxels or a neighborhood
-            larger than ``scratch_mib``, shape features are requested in voxel mode or
-            ``shape`` on a non-3-D mask, ``shape2D`` lacks a single-slice ROI, or the image
-            reaching the kernels has 2**30 or more voxels (the ROI window in ROI
-            mode, the whole image in voxel mode or with ``normalize``), or
-            ``voxel_sink`` is supplied in ROI mode.
-        RuntimeError: If the Metal histogram route is requested without Metal, or an
-            iterative GPU solver (GLSZM zone labeling, Jacobi eigenvalues) does not
-            converge.
-        MemoryError: If retained maps would exceed one quarter of unified
-            memory. Supply ``voxel_sink`` to stream evaluated batches instead.
+    See :func:`extract_with_shape_mask` for processing and
+    :func:`mlxradiomics.workflows.extraction.extract` for public extraction options.
     """
     return extract_with_shape_mask(
-        image,
-        mask,
-        settings=settings,
-        spacing=spacing,
-        voxel=voxel,
-        histogram_method=histogram_method,
-        voxel_sink=voxel_sink,
-        map_dtype=map_dtype,
+        image, mask, settings=settings, spacing=spacing, voxel=voxel,
+        histogram_method=histogram_method, voxel_sink=voxel_sink, map_dtype=map_dtype,
     )
 
 

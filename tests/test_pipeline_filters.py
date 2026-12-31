@@ -26,7 +26,7 @@ from mlxradiomics.contracts.metadata import transform_payload
 from mlxradiomics.imaging.transforms import feature_image_names, feature_images
 from mlxradiomics.numerics.runtime import mx
 from mlxradiomics.workflows.derived import filter_source_words
-from mlxradiomics.workflows.engine import extract as extract_original
+from mlxradiomics.workflows.engine import extract_with_shape_mask as extract_original
 from mlxradiomics.workflows.extraction import extract, extract_files
 
 

@@ -1,4 +1,4 @@
-"""Feature extraction on derived images (wavelet, LoG, LBP, ...), via ``engine.extract``."""
+"""Feature extraction on original and derived images, including wavelets, LoG and LBP."""
 
 
 import os
@@ -243,7 +243,6 @@ def extract(
     voxel = _validate_mode(mode, sink, sink_factory)
     validate_map_dtype(map_dtype)
     voxel_sink, voxel_sink_factory = sink, sink_factory
-    histogram_method = "mlx"
     streaming = sink is not None or sink_factory is not None
     settings, transforms = settings or Settings(), transforms or TransformSettings()
     if not voxel and transforms.image_types == (ImageType.ORIGINAL,):
@@ -279,7 +278,6 @@ def extract(
             settings=replace(settings, features=shape_names),
             spacing=spacing,
             voxel=voxel,
-            histogram_method=histogram_method,
             _prepared_input=prepared_input,
         )
         output.update(shape.features)
@@ -320,7 +318,6 @@ def extract(
                             settings=replace(settings, features=intensity_names),
                             spacing=spacing,
                             voxel=voxel,
-                            histogram_method=histogram_method,
                             voxel_sink=stream_sink,
                             map_dtype=map_dtype,
                             _prepared_input=(window_masks, prepared_input[1]),
@@ -333,7 +330,6 @@ def extract(
                             settings=derived_settings,
                             spacing=spacing,
                             voxel=voxel,
-                            histogram_method=histogram_method,
                             voxel_sink=stream_sink,
                             map_dtype=map_dtype,
                             shape_mask=data.shape_roi[crop],
@@ -346,7 +342,6 @@ def extract(
                             settings=derived_settings,
                             spacing=spacing,
                             voxel=voxel,
-                            histogram_method=histogram_method,
                             voxel_sink=stream_sink,
                             map_dtype=map_dtype,
                             # The filtered/derived image keeps the shape ROI that the
