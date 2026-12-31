@@ -155,8 +155,8 @@ print(result["outputs"]["features_table"])
 
 | Mode | Files |
 | :--- | :--- |
-| Region (default) | `features.json` and `features.csv` |
-| `voxel=True` | `features.json` and float32 NIfTI maps under `maps/`, zero outside the region |
+| Region (default) | `outputs["features"]` points to `features.json` and `outputs["features_table"]` to `features.csv` |
+| `voxel=True` | `outputs["features"]` points to `features.json`. Each feature has a float32 NIfTI map under `maps/`, zero outside the region. This mode omits `features_table`. |
 
 Use `describe_model` and `model_readiness` to check inputs, `run_model` to start extraction and `get_job` to check progress.
 
