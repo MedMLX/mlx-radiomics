@@ -38,7 +38,7 @@ uv pip install "mlxradiomics>=1.5.2"
 | `mlxradiomics[lbp]` | LBP3D derived images |
 | `mlxradiomics[viz]` | [Feature maps, overlays and histograms](https://github.com/MedMLX/mlx-radiomics/blob/v1.5.2/docs/guide/visualization.md) in PNG, PDF or SVG |
 
-For NumPy inputs, see [Getting started](https://github.com/MedMLX/mlx-radiomics/blob/v1.5.2/docs/guide/getting-started.md). For a source installation, see the [environment guide](https://github.com/MedMLX/mlx-radiomics/blob/v1.5.2/environment/README.md).
+For NumPy inputs, see [Getting started](https://github.com/MedMLX/mlx-radiomics/blob/v1.5.2/docs/guide/getting-started.md). To install from a source checkout, run `uv sync --locked --no-dev` from the repository root.
 
 ## Run
 
