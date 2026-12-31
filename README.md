@@ -29,6 +29,9 @@ Choose from 200 features, including shape measurements. The default set includes
 
 ## Install
 
+Use Python 3.13 or 3.14 on an Apple Silicon Mac with Metal. In a fresh project folder,
+create a virtual environment with [uv](https://docs.astral.sh/uv/getting-started/installation/).
+
 ```bash
 uv venv --python 3.13
 source .venv/bin/activate
@@ -139,11 +142,22 @@ raise `InvalidInputError`.
 
 ## Use with MedMLX
 
-Follow the [MedMLX MCP setup guide](https://github.com/MedMLX/medmlx/blob/v0.14.0/docs/mcp.md) to run `mlxradiomics` from an MCP client.
+Follow the [MedMLX MCP setup guide](https://github.com/MedMLX/medmlx/blob/main/docs/mcp.md) to run `mlxradiomics` from an MCP client.
+
+For the CLI and MCP server, install the `vision` group in an isolated tool
+environment. Skip the install if you already have `medmlx[all,mcp]`.
 
 ```sh
-uv tool install --python 3.13 "medmlx[all,mcp]"
+uv tool install --python 3.13 "medmlx[vision,mcp]>=0.17.0"
+medmlx doctor mlxradiomics
 medmlx describe mlxradiomics
+```
+
+Inspect the region features in `outputs/cli-features/features.csv` and the extraction settings in `outputs/cli-features/features.json`.
+
+```sh
+medmlx run mlxradiomics image_path=image.nii.gz mask_path=mask.nii.gz \
+  output_dir=outputs/cli-features
 ```
 
 The MCP tool `run_model` accepts the same inputs as the Python file runner.
@@ -160,7 +174,7 @@ print(result["outputs"]["features_table"])
 | Region (default) | `outputs["features"]` points to `features.json` and `outputs["features_table"]` to `features.csv` |
 | `voxel=True` | `outputs["features"]` points to `features.json`. Each feature has a float32 NIfTI map under `maps/`, zero outside the region. This mode omits `features_table`. |
 
-Use `describe_model` and `model_readiness` to check inputs, `run_model` to start extraction and `get_job` to check progress.
+Use `describe_model` to see the arguments and `check_run` to validate a specific request. Start extraction with `run_model` and track it with `get_job`.
 
 ## License
 
