@@ -25,6 +25,8 @@ Measure individual lesions and map how intensity and texture vary across a scan.
 
 Choose from 200 features, including shape measurements. The default set includes 93 intensity and texture features. No model weights are required.
 
+**Starting with a CT and no mask?** [Segment the liver and extract 93 features](https://medmlx.org/workflows/radiomics-gpu/) with MedMLX. For a series of scans, [save checkpoints and combine results in a CSV](https://medmlx.org/workflows/ct-cohort/).
+
 ## Install
 
 ```bash
