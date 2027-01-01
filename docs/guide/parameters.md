@@ -87,4 +87,5 @@ under every setting:
 | Relative resegmentation (`resegmentMode: relative`) with a negative ROI maximum | Bounds are scaled by the maximum, then ordered; a two-bound range keeps the voxels between them | Scales the sorted fractions, so the bounds swap and a two-bound range raises `ValueError` |
 | Resegmentation that retains one ROI voxel in ROI mode | Accepted; features are computed on that voxel | Raises `ValueError` at one or fewer retained voxels |
 | NGTDM at a ROI voxel with no ROI neighbor | Excluded from the occurrence counts and differences, as IBSI defines | Counted in the occurrence count with a zero difference |
+| Voxel maps with `maskedKernel: false` | Gray levels are discretized over the whole image | Crops the image to the ROI bounding box plus `kernelRadius` first and discretizes that crop, so gray-level indices and the features that use them differ |
 | LoG image names | `sigma: [1]` names the image `log-sigma-1-0-mm-3D` | `log-sigma-1-mm-3D`; `sigma: [1.0]` gives the same name in both |
