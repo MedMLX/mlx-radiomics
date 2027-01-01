@@ -11,12 +11,13 @@ from __future__ import annotations
 import dataclasses
 import gzip
 import struct
-from collections.abc import Mapping
+from io import IOBase
 from math import isfinite, prod
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, cast
 
 import numpy as np
+from medmlx_core.volumes import save_nifti
 from numpy.typing import NDArray
 
 from mlxradiomics.contracts.types import HostArray
@@ -427,9 +428,11 @@ class _NiftiMap(Protocol):
     def set_sform(self, affine: NDArray[np.float64], code: int) -> None:
         """Set the sform affine and code."""
         ...
-    def to_file_map(self, file_map: Mapping[str, object]) -> None:
-        """Write the image to the given file holders."""
-        ...
+    @property
+    def dataobj(self) -> object: ...
+    def to_filename(self, filename: Path) -> None: ...
+    def to_stream(self, io_obj: IOBase) -> None: ...
+    def set_filename(self, filename: str) -> None: ...
 
 
 class _NiftiWriter(Protocol):
@@ -442,14 +445,6 @@ class _NiftiWriter(Protocol):
         """Create a NIfTI-1 image from data and an affine."""
         ...
 
-    def FileHolder(self, *, fileobj: gzip.GzipFile) -> object:
-        """Wrap an open file object for ``to_file_map``."""
-        ...
-
-    def save(self, image: _NiftiMap, filename: str) -> None:
-        """Save ``image`` to ``filename``."""
-        ...
-
 
 def write_feature_map(
     path: str | Path,
@@ -459,11 +454,8 @@ def write_feature_map(
 ) -> None:
     """Write one voxel-mode feature map as float32, reusing the reference volume's geometry.
 
-    NIfTI uses NiBabel's slice writer over an array view, including disk-backed maps;
-    it avoids SimpleITK's full-volume copy. ``.nii.gz`` streams through ISA-L deflate at
-    level 1 instead of NiBabel's zlib stream; the
-    gzip header keeps NiBabel's deterministic form (mtime 0, no stored filename), and
-    the decompressed NIfTI bytes are unchanged. Other suffixes retain the SimpleITK writer.
+    The shared NIfTI writer streams the transposed array, including disk-backed maps,
+    with optional gzip compression. Other suffixes use SimpleITK.
     Missing parent directories are created. The SimpleITK NIfTI reader maps stored
     NaN and infinities to zero on read-back, even though those values are present in
     the written file; use a reader that preserves them when they matter.
@@ -492,16 +484,7 @@ def write_feature_map(
         image.set_sform(affine, code=1)
         image.header.set_xyzt_units("mm")
         image.header.set_slope_inter(1.0, 0.0)
-        if not destination.name.lower().endswith(".gz"):
-            writer.save(image, str(destination))
-            return
-        from isal.igzip import IGzipFile
-
-        with (
-            destination.open("wb") as raw,
-            IGzipFile(filename="", mode="wb", compresslevel=1, fileobj=raw, mtime=0) as stream,
-        ):
-            image.to_file_map({"image": writer.FileHolder(fileobj=stream)})
+        save_nifti(image, destination)
         return
 
     import SimpleITK as sitk

@@ -8,7 +8,7 @@ and unimplemented spatial controls are rejected before feature extraction.
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, cast
@@ -22,12 +22,7 @@ from mlxradiomics.config.filtering import (
     OrientationPooling,
     RieszBase,
 )
-from mlxradiomics.config.settings import (
-    CONVENTIONS,
-    DirectionalAggregation,
-    MatrixAggregation,
-    Settings,
-)
+from mlxradiomics.config.settings import Settings
 from mlxradiomics.config.spatial import ImageSettings, Interpolator
 from mlxradiomics.config.transforms import (
     ImageType,
@@ -397,47 +392,65 @@ def _as_resegment_mode(value: object, key: str) -> Literal["absolute", "relative
     raise ValueError(f"setting '{key}' must be one of absolute, relative, sigma")
 
 
-# PyRadiomics ``setting`` keys mapped onto feature Settings. The full parser handles
-# spatial and image-type controls separately, before calling settings_from_params.
-_KNOWN_SETTING_KEYS = frozenset(
-    (
-        "binWidth", "binCount", "label", "distances", "symmetricalGLCM",
-        "force2D", "force2Ddimension", "maskedKernel", "kernelRadius", "voxelArrayShift",
-        "gldm_a", "normalize", "normalizeScale", "removeOutliers",
-        "resegmentRange", "resegmentMode", "resegmentShape",
-        "binAnchor", "resegmentOutlierSigma", "sliceAxis",
-        "neighborhoodRadius", "glcmAggregation", "glrlmAggregation", "glszmAggregation",
-        "gldzmAggregation", "ngtdmAggregation", "gldmAggregation",
-        "ivhBinWidth", "ivhBinCount", "ivhIntensityRange",
-        "covarianceDivisor", "ellipsoidArea", "kurtosis", "zeroVarianceMoments",
-        "ngtdmSingularCases", "neighborhoodSupport", "binOrigin", "constantRoiBin",
-        "maskExtrapolation", "splineBoundary",
-    )
-)
-# Parameter-file key of each convention field of ``Settings``.
-_CONVENTION_KEYS = {
-    "covariance_divisor": "covarianceDivisor", "ellipsoid_area": "ellipsoidArea",
-    "kurtosis": "kurtosis", "zero_variance_moments": "zeroVarianceMoments",
-    "ngtdm_singular_cases": "ngtdmSingularCases", "neighborhood_support": "neighborhoodSupport",
-    "bin_origin": "binOrigin", "constant_roi_bin": "constantRoiBin",
-    "mask_extrapolation": "maskExtrapolation", "spline_boundary": "splineBoundary",
+def _text_option(value: object, key: str) -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"setting '{key}' must be a string")
+    return value
+
+
+def _ivh_range(value: object, key: str) -> tuple[float, float]:
+    bounds = require_float_tuple(value, key)
+    if len(bounds) != 2:
+        raise ValueError("ivhIntensityRange must contain two bounds")
+    return bounds[0], bounds[1]
+
+
+# Parameter-file key, destination field and parser. IBSI interpolation controls
+# belong to the Python API because a parameter file cannot select that grid.
+_SETTING_FIELDS: dict[str, tuple[str, Callable[[object, str], object]]] = {
+    "binWidth": ("bin_width", require_float),
+    "binCount": ("bin_count", require_int),
+    "label": ("label", require_int),
+    "distances": ("distances", require_int_tuple),
+    "symmetricalGLCM": ("symmetrical_glcm", require_bool),
+    "maskedKernel": ("masked_kernel", require_bool),
+    "kernelRadius": ("kernel_radius", require_int),
+    "voxelArrayShift": ("voxel_array_shift", require_float),
+    "gldm_a": ("gldm_alpha", require_int),
+    "normalize": ("normalize", require_bool),
+    "normalizeScale": ("normalize_scale", require_float),
+    "removeOutliers": ("remove_outliers", require_float),
+    "resegmentRange": ("resegment_range", require_float_tuple),
+    "resegmentMode": ("resegment_mode", _as_resegment_mode),
+    "resegmentShape": ("resegment_shape", require_bool),
+    "binAnchor": ("bin_anchor", require_float),
+    "resegmentOutlierSigma": ("resegment_outlier_sigma", require_float),
+    "sliceAxis": ("slice_axis", require_int),
+    "neighborhoodRadius": ("neighborhood_radius", require_int),
+    "glcmAggregation": ("glcm_aggregation", _text_option),
+    "glrlmAggregation": ("glrlm_aggregation", _text_option),
+    "glszmAggregation": ("glszm_aggregation", _text_option),
+    "gldzmAggregation": ("gldzm_aggregation", _text_option),
+    "ngtdmAggregation": ("ngtdm_aggregation", _text_option),
+    "gldmAggregation": ("gldm_aggregation", _text_option),
+    "ivhBinWidth": ("ivh_bin_width", require_float),
+    "ivhBinCount": ("ivh_bin_count", require_int),
+    "ivhIntensityRange": ("ivh_intensity_range", _ivh_range),
+    "covarianceDivisor": ("covariance_divisor", _text_option),
+    "ellipsoidArea": ("ellipsoid_area", _text_option),
+    "kurtosis": ("kurtosis", _text_option),
+    "zeroVarianceMoments": ("zero_variance_moments", _text_option),
+    "ngtdmSingularCases": ("ngtdm_singular_cases", _text_option),
+    "neighborhoodSupport": ("neighborhood_support", _text_option),
+    "binOrigin": ("bin_origin", _text_option),
+    "constantRoiBin": ("constant_roi_bin", _text_option),
 }
-assert _CONVENTION_KEYS.keys() == CONVENTIONS.keys()
 
 
 def settings_from_params(params: Mapping[str, object], *, base: Settings | None = None) -> Settings:
     """Translate a PyRadiomics-style params mapping onto :class:`Settings`.
 
-    Recognized ``setting`` keys are ``binWidth``, ``binCount``, ``label``, ``distances``,
-    ``symmetricalGLCM``, ``force2D`` with ``force2Ddimension`` (which sets
-    ``force2d_axis``, default axis 0), ``maskedKernel``, ``kernelRadius``,
-    ``voxelArrayShift``, ``gldm_a``, ``normalize``, ``normalizeScale``, ``removeOutliers``,
-    ``resegmentRange``, ``resegmentMode`` and ``resegmentShape``. Extension keys name
-    each convention field of :class:`Settings` (``covarianceDivisor``, ``ellipsoidArea``,
-    ``kurtosis``, ``zeroVarianceMoments``, ``ngtdmSingularCases``, ``neighborhoodSupport``,
-    ``binOrigin``, ``constantRoiBin``, ``maskExtrapolation`` and ``splineBoundary``); an
-    absent key keeps the value of ``base``. Set alternative conventions explicitly on
-    ``base`` or in the parameter file. An absent ``force2D``
+    Absent keys keep their values from ``base``. An absent ``force2D``
     retains ``base.force2d_axis``; an explicit ``false`` clears it to ``None``; ``true``
     sets the integer axis from ``force2Ddimension`` (default 0). ``featureClass`` must map
     each family to an explicit, nonempty list of feature names.
@@ -457,75 +470,23 @@ def settings_from_params(params: Mapping[str, object], *, base: Settings | None 
     params = require_mapping(params, "params")
     source = base or Settings()
     setting = require_mapping(params.get("setting", {}), "setting")
-    unsupported_keys = set(setting) - _KNOWN_SETTING_KEYS
+    unsupported_keys = set(setting) - _SETTING_FIELDS.keys() - {"force2D", "force2Ddimension"}
     if unsupported_keys:
         raise ValueError(f"unsupported setting keys for this runner: {sorted(unsupported_keys)}")
 
-    bin_width = (
-        require_float(setting["binWidth"], "binWidth")
-        if "binWidth" in setting else source.bin_width
-    )
-    bin_count = (
-        require_int(setting["binCount"], "binCount") if "binCount" in setting else source.bin_count
-    )
-    gldm_alpha = (
-        require_int(setting["gldm_a"], "gldm_a") if "gldm_a" in setting else source.gldm_alpha
-    )
-    normalize = (
-        require_bool(setting["normalize"], "normalize")
-        if "normalize" in setting else source.normalize
-    )
-    normalize_scale = (
-        require_float(setting["normalizeScale"], "normalizeScale")
-        if "normalizeScale" in setting else source.normalize_scale
-    )
-    remove_outliers = (
-        require_float(setting["removeOutliers"], "removeOutliers")
-        if "removeOutliers" in setting else source.remove_outliers
-    )
-    resegment_range = (
-        require_float_tuple(setting["resegmentRange"], "resegmentRange")
-        if "resegmentRange" in setting else source.resegment_range
-    )
-    resegment_mode = (
-        _as_resegment_mode(setting["resegmentMode"], "resegmentMode")
-        if "resegmentMode" in setting else source.resegment_mode
-    )
-    resegment_shape = (
-        require_bool(setting["resegmentShape"], "resegmentShape")
-        if "resegmentShape" in setting else source.resegment_shape
-    )
-    label = require_int(setting["label"], "label") if "label" in setting else source.label
-    distances = (
-        require_int_tuple(setting["distances"], "distances")
-        if "distances" in setting else source.distances
-    )
-    symmetrical_glcm = (
-        require_bool(setting["symmetricalGLCM"], "symmetricalGLCM")
-        if "symmetricalGLCM" in setting else source.symmetrical_glcm
-    )
-    masked_kernel = (
-        require_bool(setting["maskedKernel"], "maskedKernel")
-        if "maskedKernel" in setting else source.masked_kernel
-    )
-    kernel_radius = (
-        require_int(setting["kernelRadius"], "kernelRadius")
-        if "kernelRadius" in setting else source.kernel_radius
-    )
-    voxel_array_shift = (
-        require_float(setting["voxelArrayShift"], "voxelArrayShift")
-        if "voxelArrayShift" in setting else source.voxel_array_shift
-    )
-    force2d_axis = source.force2d_axis
+    changes: dict[str, object] = {}
+    for key, value in setting.items():
+        if key in _SETTING_FIELDS:
+            field, parser = _SETTING_FIELDS[key]
+            changes[field] = parser(value, key)
     if "force2D" in setting:
         force_2d = require_bool(setting["force2D"], "force2D")
         # An explicit false removes a base restriction; only a true value reads the axis.
-        force2d_axis = (
+        changes["force2d_axis"] = (
             require_int(setting.get("force2Ddimension", 0), "force2Ddimension")
             if force_2d else None
         )
 
-    features = source.features
     feature_class = params.get("featureClass")
     if feature_class is not None:
         names: list[str] = []
@@ -543,79 +504,9 @@ def settings_from_params(params: Mapping[str, object], *, base: Settings | None 
                 names.append(f"{family}_{name}")
         if not names:
             raise ValueError("featureClass must select at least one feature")
-        features = tuple(names)
+        changes["features"] = tuple(names)
 
-    def text_option(key: str, default: str) -> str:
-        value = setting.get(key, default)
-        if not isinstance(value, str):
-            raise ValueError(f"setting '{key}' must be a string")
-        return value
-
-    ivh_range = source.ivh_intensity_range
-    if "ivhIntensityRange" in setting:
-        bounds = require_float_tuple(setting["ivhIntensityRange"], "ivhIntensityRange")
-        if len(bounds) != 2:
-            raise ValueError("ivhIntensityRange must contain two bounds")
-        ivh_range = (bounds[0], bounds[1])
-    return dataclasses.replace(
-        source,
-        bin_width=bin_width,
-        bin_count=bin_count,
-        gldm_alpha=gldm_alpha,
-        normalize=normalize,
-        normalize_scale=normalize_scale,
-        remove_outliers=remove_outliers,
-        resegment_range=resegment_range,
-        resegment_mode=resegment_mode,
-        resegment_shape=resegment_shape,
-        label=label,
-        distances=distances,
-        symmetrical_glcm=symmetrical_glcm,
-        masked_kernel=masked_kernel,
-        kernel_radius=kernel_radius,
-        voxel_array_shift=voxel_array_shift,
-        force2d_axis=force2d_axis,
-        features=features,
-        bin_anchor=(require_float(setting["binAnchor"], "binAnchor")
-                    if "binAnchor" in setting else source.bin_anchor),
-        resegment_outlier_sigma=(
-            require_float(setting["resegmentOutlierSigma"], "resegmentOutlierSigma")
-            if "resegmentOutlierSigma" in setting else source.resegment_outlier_sigma
-        ),
-        **{
-            field: text_option(key, getattr(source, field))
-            for field, key in _CONVENTION_KEYS.items()
-        },
-        slice_axis=(
-            require_int(setting["sliceAxis"], "sliceAxis")
-            if "sliceAxis" in setting else source.slice_axis
-        ),
-        neighborhood_radius=(require_int(setting["neighborhoodRadius"], "neighborhoodRadius")
-                             if "neighborhoodRadius" in setting else source.neighborhood_radius),
-        glcm_aggregation=cast(
-            DirectionalAggregation, text_option("glcmAggregation", source.glcm_aggregation),
-        ),
-        glrlm_aggregation=cast(
-            DirectionalAggregation, text_option("glrlmAggregation", source.glrlm_aggregation),
-        ),
-        glszm_aggregation=cast(
-            MatrixAggregation, text_option("glszmAggregation", source.glszm_aggregation),
-        ),
-        gldzm_aggregation=cast(
-            MatrixAggregation, text_option("gldzmAggregation", source.gldzm_aggregation),
-        ),
-        ngtdm_aggregation=cast(
-            MatrixAggregation, text_option("ngtdmAggregation", source.ngtdm_aggregation),
-        ),
-        gldm_aggregation=cast(
-            MatrixAggregation, text_option("gldmAggregation", source.gldm_aggregation),
-        ),
-        ivh_bin_width=(require_float(setting["ivhBinWidth"], "ivhBinWidth")
-                       if "ivhBinWidth" in setting else source.ivh_bin_width),
-        ivh_bin_count=(require_int(setting["ivhBinCount"], "ivhBinCount")
-                       if "ivhBinCount" in setting else source.ivh_bin_count),
-        ivh_intensity_range=ivh_range,
-    )
+    return dataclasses.replace(source, **changes)
 
 
 def load_params(path: str | Path) -> Mapping[str, object]:

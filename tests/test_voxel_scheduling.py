@@ -11,7 +11,7 @@ from radiomics_reference.real_images import hcc_patch
 
 from mlxradiomics.config.settings import Settings
 from mlxradiomics.config.transforms import ImageType, TransformSettings
-from mlxradiomics.workflows.engine import extract as extract_original
+from mlxradiomics.workflows.engine import extract_with_shape_mask as extract_original
 from mlxradiomics.workflows.extraction import extract
 
 FEATURES = (

@@ -170,7 +170,7 @@ def extract_lbp_kurtosis(
     settings: Settings,
     spacing: tuple[float, ...],
     voxel: bool,
-    histogram_method: str,
+    histogram_method: str = "mlx",
     voxel_sink: VoxelSink | None,
     map_dtype: MapDtype = "float64",
     shape_mask: HostArray | None = None,

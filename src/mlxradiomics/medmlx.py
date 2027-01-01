@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 
 from medmlx_core.declarations import ModelDeclaration
 from medmlx_core.errors import InvalidInputError, ModelExecutionError
+from medmlx_core.files import input_file
 from medmlx_core.outputs import Artifact, artifact
 from medmlx_core.outputs import RunResult as _RunResult
 
@@ -80,8 +81,10 @@ def _load_parameters(
     if params is not None and params_path is not None:
         raise InvalidInputError("pass only one of params or params_path")
     try:
-        loaded = load_params(Path(params_path).expanduser()) if params_path else None
-        source = params if params is not None else loaded
+        source = (
+            load_params(input_file("params_path", params_path)) if params_path is not None
+            else params
+        )
         result = (
             parse_params(source, ndim=ndim) if source is not None
             else ExtractionParameters(Settings(), ImageSettings(), TransformSettings())
@@ -345,7 +348,7 @@ def extract_case(
     inputs = (
         source_image,
         source_mask,
-        *((Path(params_path).expanduser(),) if params_path else ()),
+        *((Path(params_path).expanduser(),) if params_path is not None else ()),
     )
     extraction = dataclasses.replace(settings, normalize=False, remove_outliers=None)
     saved = publish_report(

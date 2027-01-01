@@ -134,7 +134,6 @@ def _lbp_kernel(samples: int, radius: float, method: LBPMethod) -> MetalKernel:
             header=PAIR_HEADER + header,
             input_names=["image", "residual", "tail"],
             output_names=["output"],
-            compile_options={"math_mode": "safe"},
             source=f"""
         uint t = thread_position_in_grid.x;
         uint height = image_shape[1], width = image_shape[2];

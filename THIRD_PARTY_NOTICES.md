@@ -31,7 +31,7 @@ The 3-D marching table rows 128-255 are derived from scikit-image 0.26.0's
 `measure.marching_cubes` classic (`lorensen`) binary-cell geometry, with edge
 indices remapped and winding reversed to point outward. Rows 0-127 and the
 remaining geometry tables retain the PyRadiomics provenance above.
-Source: https://github.com/scikit-image/scikit-image/tree/v0.26.0/skimage/measure
+Source: https://github.com/scikit-image/scikit-image/tree/v0.26.0/src/skimage/measure
 License: https://github.com/scikit-image/scikit-image/blob/v0.26.0/LICENSE.txt
 
 Copyright 2009-2022 the scikit-image team

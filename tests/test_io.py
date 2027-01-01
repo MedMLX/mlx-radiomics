@@ -904,14 +904,33 @@ def test_ibsi_zero_spacing_keeps_the_source_grid(tmp_path: Path, explicit: bool)
     np.testing.assert_allclose(pair.image.direction, source.GetDirection(), rtol=0, atol=1e-15)
 
 
+@pytest.mark.parametrize("suffix", [".nii.gz", ".nrrd"])
+def test_ibsi_decimal_grid_matches_across_storage_formats(tmp_path: Path, suffix: str) -> None:
+    values, _, _ = hcc_crop(np.s_[100:110, 210:230, 60:75])
+    image = sitk.GetImageFromArray(values)
+    image.SetSpacing((0.8, 0.8, 1.2))
+    mask = sitk.GetImageFromArray(np.ones_like(values, dtype=np.uint8))
+    mask.CopyInformation(image)
+    paths = tmp_path / f"image{suffix}", tmp_path / f"mask{suffix}"
+    for source, path in zip((image, mask), paths, strict=True):
+        sitk.WriteImage(source, str(path))
+
+    options = ImageSettings(ibsi_interpolation=IbsiInterpolation(spacing=(1.0, 1.0, 0.8)))
+    pair = load_image_pair(*paths, image_settings=options)
+    assert pair.image.array.shape == (12, 16, 15)
+    assert pair.image.spacing[-1] == sitk.ReadImage(paths[0]).GetSpacing()[0]
+    np.testing.assert_allclose(pair.image.origin, (0.0, 0.1, -0.1), atol=1e-6, rtol=0)
+
+
 @pytest.mark.parametrize("size, spacing, target, expected", [
     (3, 0.1, 0.1, 3), (245, 0.977, 0.977, 245),
     (6, 0.1, 0.2, 3), (3, 0.1, 0.05, 6), (490, 0.977, 1.954, 245),
-    (5, 0.8, 1.0, 5),  # Stored binary64 0.8 is greater than 4/5.
-    (6, 0.1, float(np.nextafter(0.2, 0)), 4),
+    (5, 0.8, 1.0, 4), (320, 0.8, 2.0, 128),
+    (60, float(np.float32(1.2)), 1.0, 72),
+    (6, 0.1, float(np.nextafter(0.2, 0)), 3),
     (6, 0.1, float(np.nextafter(0.2, np.inf)), 3),
 ])
-def test_ibsi_exact_spacing_ratio_preserves_dimensions(
+def test_ibsi_rounded_spacing_preserves_whole_extents(
     tmp_path: Path, size: int, spacing: float, target: float, expected: int,
 ) -> None:
     values, _, _ = hcc_crop(np.s_[5:5 + size, 5:5 + size, 64])
@@ -926,7 +945,7 @@ def test_ibsi_exact_spacing_ratio_preserves_dimensions(
     np.testing.assert_allclose(pair.image.origin, (origin, origin), rtol=0, atol=1e-14)
 
 
-@pytest.mark.parametrize("spacing, size", [(1.9999999999, 3), (4e10, 1)])
+@pytest.mark.parametrize("spacing, size", [(1.9999999999, 2), (1.998, 3), (4e10, 1)])
 def test_ibsi_ceiling_retains_fractional_extents_and_small_images(
     tmp_path: Path, spacing: float, size: int,
 ) -> None:
@@ -940,8 +959,6 @@ def test_ibsi_ceiling_retains_fractional_extents_and_small_images(
         *_write_pair(tmp_path, image, mask),
         settings=Settings(mask_extrapolation="nearest"), image_settings=options,
     )
-    # A true ratio just above 2 must ceil to 3; a positive ratio below 1 still needs one
-    # voxel. Both cases would be reduced incorrectly by subtracting a fixed tolerance.
     assert pair.image.array.shape == (size, size)
     np.testing.assert_array_equal(pair.image.array, np.full((size, size), values.flat[0]))
     np.testing.assert_array_equal(pair.mask.array, np.ones((size, size), dtype=np.uint8))

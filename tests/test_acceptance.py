@@ -18,7 +18,7 @@ from radiomics_reference.real_images import hcc_crop
 from mlxradiomics import Settings
 from mlxradiomics.config.settings import FEATURES
 from mlxradiomics.voxel.storage import voxel_map_store
-from mlxradiomics.workflows.engine import extract as extract_original
+from mlxradiomics.workflows.engine import extract_with_shape_mask as extract_original
 from mlxradiomics.workflows.extraction import extract
 
 # These families share one mathematical sampling contract in 2D, 3D and local maps.

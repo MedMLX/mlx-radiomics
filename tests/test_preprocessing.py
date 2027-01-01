@@ -18,7 +18,7 @@ from mlxradiomics.imaging.preprocessing import (
     prepare,
     prepare_sampled_input,
 )
-from mlxradiomics.workflows.engine import extract as extract_original
+from mlxradiomics.workflows.engine import extract_with_shape_mask as extract_original
 from mlxradiomics.workflows.extraction import extract
 
 

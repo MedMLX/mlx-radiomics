@@ -525,28 +525,14 @@ class TransformSettings:
         Raises ``ValueError`` for duplicate or untyped image types, unknown wavelets, and
         missing LoG sigmas, separable-wavelet bands, Gabor scales or Riesz orders.
         """
-        if type(self.wavelet) is not WaveletSettings:
-            raise ValueError("wavelet must be WaveletSettings")
-        if type(self.log) is not LoGSettings:
-            raise ValueError("log must be LoGSettings")
-        if type(self.lbp2d) is not LBP2DSettings:
-            raise ValueError("lbp2d must be LBP2DSettings")
-        if type(self.lbp3d) is not LBP3DSettings:
-            raise ValueError("lbp3d must be LBP3DSettings")
-        if type(self.gradient) is not GradientSettings:
-            raise ValueError("gradient must be GradientSettings")
-        if type(self.mean) is not MeanSettings:
-            raise ValueError("mean must be MeanSettings")
-        if type(self.laws) is not LawsSettings:
-            raise ValueError("laws must be LawsSettings")
-        if type(self.gabor) is not GaborSettings:
-            raise ValueError("gabor must be GaborSettings")
-        if type(self.simoncelli) is not SimoncelliSettings:
-            raise ValueError("simoncelli must be SimoncelliSettings")
-        if type(self.riesz) is not RieszSettings:
-            raise ValueError("riesz must be RieszSettings")
-        if type(self.separable_wavelet) is not SeparableWaveletSettings:
-            raise ValueError("separable_wavelet must be SeparableWaveletSettings")
+        for name, expected in (
+            ("wavelet", WaveletSettings), ("log", LoGSettings), ("lbp2d", LBP2DSettings),
+            ("lbp3d", LBP3DSettings), ("gradient", GradientSettings), ("mean", MeanSettings),
+            ("laws", LawsSettings), ("gabor", GaborSettings), ("simoncelli", SimoncelliSettings),
+            ("riesz", RieszSettings), ("separable_wavelet", SeparableWaveletSettings),
+        ):
+            if type(getattr(self, name)) is not expected:
+                raise ValueError(f"{name} must be {expected.__name__}")
         if type(self.scratch_mib) is not int or self.scratch_mib < 1:
             raise ValueError("scratch_mib must be a positive integer")
         if not self.image_types or any(type(t) is not ImageType for t in self.image_types):

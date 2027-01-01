@@ -58,8 +58,8 @@ import numpy as np
 from numpy.typing import NDArray
 
 from mlxradiomics.config.filtering import FilterPadding
-from mlxradiomics.filters.convolution import pad_image
-from mlxradiomics.numerics.runtime import mx
+from mlxradiomics.filters.convolution import convolve_nd
+from mlxradiomics.numerics.runtime import evaluate, mx
 
 # A near-isotropic tensor has no meaningful orientation: its spectral spread is at
 # float32 rounding level relative to its eigenvalue magnitude. Tensor entries carry
@@ -201,13 +201,13 @@ def _steering(rotations: mx.array, plan: _SteeringPlan) -> mx.array:
     return polynomials[..., :count] * mx.array(plan.factors)
 
 
-def _gaussian_taps(sigma_mm: float, spacing_mm: float) -> NDArray[np.float32]:
+def _gaussian_taps(sigma_mm: float, spacing_mm: float) -> NDArray[np.float64]:
     """Unit-sum sampled Gaussian taps truncated at four standard deviations."""
     sigma = sigma_mm / spacing_mm
     radius = ceil(4.0 * sigma)
     offsets = np.arange(-radius, radius + 1, dtype=np.float64) / sigma
     taps = np.exp(-0.5 * offsets * offsets)
-    return (taps / taps.sum()).astype(np.float32)
+    return taps / taps.sum()
 
 
 def _smooth_gaussian(
@@ -223,21 +223,12 @@ def _smooth_gaussian(
     zero as the ``CONSTANT`` extension (see :func:`structure_tensor_rotations`). The
     taps are symmetric, so MLX's cross-correlation is the requested convolution.
     """
-    taps = [_gaussian_taps(sigma_mm, step) for step in spacing]
-    widths = [(radius, radius) for radius in (ceil(4.0 * sigma_mm / step) for step in spacing)]
-    padded = pad_image(image, widths, padding, 0.0)
-    if image.ndim == 2:
-        planes = padded[None, :, :, None]
-        for axis, weights in enumerate(taps):
-            shape = (1, weights.size, 1, 1) if axis == 0 else (1, 1, weights.size, 1)
-            planes = mx.conv2d(planes, mx.array(weights.reshape(shape)))
-        return planes[0, :, :, 0]
-    volume = padded[None, :, :, :, None]
-    for axis, weights in enumerate(taps):
-        shape = [1, 1, 1, 1, 1]
-        shape[axis + 1] = weights.size
-        volume = mx.conv3d(volume, mx.array(weights.reshape(tuple(shape))))
-    return volume[0, :, :, :, 0]
+    for axis, step in enumerate(spacing):
+        taps = _gaussian_taps(sigma_mm, step)
+        shape = [1] * image.ndim
+        shape[axis] = taps.size
+        image = convolve_nd(image, taps.reshape(shape), padding, 0.0)
+    return image
 
 
 def _scaled_norm(vector: mx.array) -> mx.array:
@@ -602,13 +593,13 @@ def structure_tensor_rotations(
     scaled = tuple(response / safe_amplitude for response in responses)
     # Only the upper triangle is convolved; the tensor is symmetric by construction,
     # so both halves share one array and never disagree through rounding.
-    smoothed = {
-        (row, column): _smooth_gaussian(
-            scaled[row] * scaled[column], spacing, tensor_sigma, padding,
-        )
-        for row in range(ndim)
-        for column in range(row, ndim)
-    }
+    smoothed: dict[tuple[int, int], mx.array] = {}
+    for row in range(ndim):
+        for column in range(row, ndim):
+            entry = _smooth_gaussian(scaled[row] * scaled[column], spacing, tensor_sigma, padding)
+            # Release convolution temporaries before building the next tensor entry.
+            evaluate(entry)
+            smoothed[row, column] = entry
     entries = [
         [smoothed[min(row, column), max(row, column)] for column in range(ndim)]
         for row in range(ndim)

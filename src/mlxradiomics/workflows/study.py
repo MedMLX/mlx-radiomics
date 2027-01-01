@@ -16,9 +16,10 @@ from typing import Literal, TypedDict, cast
 from medmlx_core.errors import InvalidInputError, ModelExecutionError
 from medmlx_core.outputs import Artifact
 
+from mlxradiomics.config.validation import require_labels
 from mlxradiomics.imaging.spatial import LoadedCase
 from mlxradiomics.medmlx import extract_case
-from mlxradiomics.workflows.publication import reject_input_aliases
+from mlxradiomics.workflows.publication import output_directory, reject_input_aliases
 
 _CASE_KEYS: frozenset[str] = frozenset(("case_id", "image_path", "mask_path"))
 
@@ -70,16 +71,6 @@ def _case(value: object) -> StudyCase:
     if not isinstance(image, str) or not isinstance(mask, str):
         raise InvalidInputError("study image_path and mask_path must be strings")
     return {"case_id": case_id, "image_path": image, "mask_path": mask}
-
-
-def _labels(values: Sequence[int]) -> tuple[int, ...]:
-    """Validate study labels as a nonempty sequence of unique positive integers."""
-    labels = tuple(values)
-    if not labels or any(type(label) is not int or label <= 0 for label in labels):
-        raise InvalidInputError("study labels must be a nonempty sequence of positive integers")
-    if len(set(labels)) != len(labels):
-        raise InvalidInputError("study labels must be unique")
-    return labels
 
 
 def run_study(
@@ -140,8 +131,11 @@ def run_study(
         raise InvalidInputError(
             "study case_id values must be unique after case folding and Unicode normalization"
         )
-    selected_labels = _labels(labels)
-    root = Path(output_dir).expanduser().resolve()
+    try:
+        selected_labels = require_labels(labels)
+    except ValueError as error:
+        raise InvalidInputError(f"study {error}") from error
+    root = output_directory(output_dir)
     destinations = tuple(
         (root / case["case_id"] / f"label-{label}").resolve()
         for case in parsed for label in selected_labels

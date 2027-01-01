@@ -43,7 +43,7 @@ def test_runner_rejects_invalid_scratch_before_extraction(
     def forbidden_extraction(*args: object, **kwargs: object) -> Never:
         raise AssertionError("resource admission must precede extraction")
 
-    monkeypatch.setattr("mlxradiomics.workflows.engine.extract", forbidden_extraction)
+    monkeypatch.setattr("mlxradiomics.workflows.reporting.extract", forbidden_extraction)
     # Each refusal names the runner option the caller has to change.
     option = "scratch_dir" if problem == "missing_directory" else "max_scratch_mib"
     with pytest.raises(InvalidInputError, match=option):

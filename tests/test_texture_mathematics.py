@@ -255,6 +255,25 @@ def test_ngtdm_no_eligible_centers_is_undefined() -> None:
         assert validity[f"original_{name}"]["finite"] == 0
 
 
+@pytest.mark.parametrize(("conventions", "radius"), [("ibsi", 1), ("pyradiomics", 2)])
+def test_sparse_voxel_ngtdm_preserves_gray_level_gaps(
+    conventions: Conventions, radius: int,
+) -> None:
+    image = np.arange(125, dtype=np.int32).reshape(5, 5, 5) % 7 * 100
+    mask = np.ones(image.shape, dtype=bool)
+    settings = settings_for(
+        conventions, features=_NGTDM_FEATURES, kernel_radius=radius, bin_width=1, scratch_mib=8,
+    )
+    result = extract(image, mask, settings=settings, mode="voxel")
+    for center in ((0, 0, 0), (2, 2, 2), (4, 3, 1)):
+        window = tuple(slice(max(0, v - radius), v + radius + 1) for v in center)
+        expected = ngtdm_features(image[window] + 1, mask[window], ibsi_caps=conventions == "ibsi")
+        for name, target in expected.items():
+            values = result.features[f"original_ngtdm_{name}"]
+            assert isinstance(values, np.ndarray)
+            np.testing.assert_allclose(values[center], target, rtol=2e-6, atol=0, err_msg=name)
+
+
 def test_ngtdm_voxel_mixes_defined_and_undefined_centers() -> None:
     image = np.clip(hcc_patch((3, 5))[0] - 70, 0, 1)
     mask = np.zeros(image.shape, dtype=np.uint8)

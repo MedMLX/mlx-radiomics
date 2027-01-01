@@ -457,6 +457,7 @@ def aggregated_texture_statistics(
                 assert matrix.differences is not None
                 features = ngtdm_statistics(
                     matrix.counts, matrix.differences, names, total_count=matrix.voxels,
+                    window_size=bins.shape[1] if fixed_columns else None,
                 )
                 active = matrix.voxels > 0
                 if settings.ngtdm_singular_cases == "ibsi-caps":

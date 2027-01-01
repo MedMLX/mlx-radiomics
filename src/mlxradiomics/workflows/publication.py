@@ -2,8 +2,8 @@
 
 The runner is :func:`mlxradiomics.medmlx.run`.
 
-All staged files stay on the destination filesystem so publication is a rename or a
-no-clobber link. Callers own the output directory lock and decide which targets may be
+All staged files stay on the destination filesystem so publication is a rename or an
+exclusive write. Callers own the output directory lock and decide which targets may be
 replaced; :class:`Publication` only stages files and restores replaced targets if a
 later publication step fails.
 """
@@ -11,6 +11,7 @@ later publication step fails.
 from __future__ import annotations
 
 import dataclasses
+import errno
 import fcntl
 import os
 import re
@@ -24,6 +25,7 @@ from threading import current_thread, main_thread
 from types import FrameType
 
 from medmlx_core.errors import InvalidInputError, ModelExecutionError
+from medmlx_core.files import publish_new
 
 from mlxradiomics.imaging.io import has_detached_data
 
@@ -63,6 +65,13 @@ def _termination_checkpoints() -> Generator[Callable[[], None]]:
         if termination_requested:
             os.kill(os.getpid(), signal.SIGTERM)
             raise SystemExit(128 + signal.SIGTERM)
+
+
+def output_directory(value: str | os.PathLike[str]) -> Path:
+    """Resolve a supplied directory without treating an empty path as the current folder."""
+    if not os.fspath(value).strip():
+        raise InvalidInputError("output_dir must be a path")
+    return Path(value).expanduser().resolve()
 
 
 @contextmanager
@@ -158,6 +167,27 @@ def check_output_replacement(
         )
 
 
+def _publish_exclusive(
+    staged: Path, target: Path, attempted: list[tuple[Path, os.stat_result]],
+) -> None:
+    """Publish a staged file and keep its rollback identity even across interruptions."""
+    try:
+        os.link(staged, target)
+    except OSError as error:
+        if error.errno not in (errno.ENOTSUP, errno.EOPNOTSUPP, errno.EPERM):
+            raise
+        # Core's publish_new does not return the new inode. Track the exclusive
+        # copy by descriptor so rollback cannot remove a competing replacement.
+        with staged.open("rb") as source, os.fdopen(
+            os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb",
+        ) as output:
+            try:
+                shutil.copyfileobj(source, output)
+                output.flush()
+            finally:
+                attempted[-1] = target, os.fstat(output.fileno())
+
+
 @dataclasses.dataclass
 class Publication:
     """Own exclusive staging files and restore replaced outputs after a publication failure."""
@@ -191,7 +221,7 @@ class Publication:
         """
         with _termination_checkpoints() as checkpoint:
             try:
-                backups: dict[Path, Path] = {}
+                backups: dict[Path, tuple[Path, os.stat_result]] = {}
                 attempted: list[tuple[Path, os.stat_result]] = []
                 complete = False
                 try:
@@ -202,9 +232,10 @@ class Publication:
                             checkpoint()
                             if target.exists():
                                 backup = self.root / f"backup-{target.name}"
-                                # Preserve the old inode without copying full voxel maps.
-                                os.link(target, backup, follow_symlinks=False)
-                                backups[target] = backup
+                                # On exFAT the backup is a copy with its own file identity.
+                                previous = target.lstat()
+                                publish_new(target, backup)
+                                backups[target] = backup, previous
                     for target, temporary in self.staged.items():
                         checkpoint()
                         # Record ownership before the syscall: SIGINT can interrupt its return.
@@ -213,7 +244,7 @@ class Publication:
                             os.replace(temporary, target)
                         else:
                             try:
-                                os.link(temporary, target)
+                                _publish_exclusive(temporary, target, attempted)
                             except FileExistsError as error:
                                 raise InvalidInputError(
                                     f"output already exists: {target}; "
@@ -225,23 +256,23 @@ class Publication:
                     if not complete:
                         failures: list[OSError] = []
                         for target, staged_info in reversed(attempted):
-                            backup = backups.get(target)
+                            recovery = backups.get(target)
                             try:
                                 try:
                                     current = target.stat(follow_symlinks=False)
                                 except FileNotFoundError:
-                                    if backup is not None:
-                                        os.link(backup, target, follow_symlinks=False)
+                                    if recovery is not None:
+                                        publish_new(recovery[0], target)
                                     continue
                                 if not os.path.samestat(current, staged_info):
                                     # A failed no-clobber link must preserve another writer's file.
-                                    if backup is not None and not os.path.samestat(
-                                        current, backup.stat(),
+                                    if recovery is not None and not os.path.samestat(
+                                        current, recovery[1],
                                     ):
                                         raise OSError(f"output changed during rollback: {target}")
                                     continue
-                                if backup is not None:
-                                    os.replace(backup, target)
+                                if recovery is not None:
+                                    os.replace(recovery[0], target)
                                 else:
                                     target.unlink()
                             except OSError as error:

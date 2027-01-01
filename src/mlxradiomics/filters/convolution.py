@@ -171,6 +171,10 @@ def _convolution_source(
     return pad_image(image[tuple(source)], extension, padding, constant)[tuple(output)]
 
 
+# Bound the temporary storage MLX uses to unfold a 3-D convolution.
+_SLAB_VOXELS = 2**22
+
+
 def convolve_nd(
     image: mx.array,
     kernel: NDArray[np.float64],
@@ -178,7 +182,7 @@ def convolve_nd(
     constant: float,
     *,
     window: tuple[slice, ...] | None = None,
-    slab_voxels: int | None = None,
+    slab_voxels: int | None = _SLAB_VOXELS,
 ) -> mx.array:
     """Convolve on the requested output grid, optionally in 3-D slabs.
 
@@ -307,9 +311,6 @@ def _atrous_taps(taps: tuple[float, ...], level: int) -> NDArray[np.float64]:
     return dilated
 
 
-# Output voxels per ``mx.conv3d`` call of a separable pass: about 0.5 GB of unfolded input.
-_SLAB_VOXELS = 2**22
-
 type _SeparablePrefixes = dict[tuple[bytes, ...], tuple[mx.array, float]]
 
 
@@ -354,9 +355,7 @@ def _convolve_axes(
         shape = [1] * image.ndim
         # IBSI axis k_(index+1) is native array axis ndim - 1 - index.
         shape[image.ndim - 1 - index] = vector.size
-        result = convolve_nd(
-            result, vector.reshape(shape), padding, constant, slab_voxels=_SLAB_VOXELS,
-        )
+        result = convolve_nd(result, vector.reshape(shape), padding, constant)
         constant *= float(vector.sum())
         evaluate(result)
         if prefixes is not None:
