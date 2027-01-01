@@ -10,7 +10,7 @@
 ```bash
 uv venv --python 3.13
 source .venv/bin/activate
-uv pip install "mlxradiomics>=1.5.2"
+uv pip install "mlxradiomics>=1.6.0"
 ```
 
 Install `"mlxradiomics[lbp]"` for LBP3D derived images. This adds trimesh for

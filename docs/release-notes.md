@@ -1,5 +1,9 @@
 # Release notes
 
+## 1.6.0
+
+IBSI resampling no longer adds a grid cell when the computed extent exceeds a whole voxel by 0.001 voxel or less. Recompute features for affected grids before combining results across versions.
+
 ## 1.5.2
 
 Makes the first extraction from each new scan much faster when it covers many organs.
