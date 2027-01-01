@@ -108,14 +108,13 @@ def _matrices(
     shape: tuple[int, ...],
     ng: int,
     settings: Settings,
-    method: str,
     fixed_columns: bool,
     neighborhood: NeighborhoodPreparation | None = None,
     labels: mx.array | None = None,
 ) -> Iterator[TextureMatrix]:
     """Yield the texture matrices of ``family`` for one spatial domain."""
     if family == "glcm":
-        yield from glcm_matrices(bins, mask, shape, ng, settings, method)
+        yield from glcm_matrices(bins, mask, shape, ng, settings)
     elif family == "glrlm":
         yield from run_matrices(bins, mask, shape, ng, settings)
     elif family in {"gldm", "ngtdm"}:
@@ -140,7 +139,6 @@ def _groups(
     ng: int,
     settings: Settings,
     mode: str,
-    method: str,
     fixed_columns: bool,
     neighborhood: NeighborhoodPreparation | None = None,
     labels: mx.array | None = None,
@@ -170,7 +168,6 @@ def _groups(
                 domain_shape,
                 ng,
                 effective,
-                method,
                 fixed_columns,
                 neighborhood,
                 labels,
@@ -310,7 +307,7 @@ def _batched_results(
                 )
                 values = sparse_size_statistics(
                     matrix.cell_keys, matrix.counts, matrix.column_count, family, names,
-                    voxel_count=matrix.voxels, total_count=count, coalesced=True,
+                    voxel_count=matrix.voxels, total_count=count,
                 )
                 active = count > 0
             yield matrix, values, active, True
@@ -355,7 +352,6 @@ def aggregated_texture_statistics(
     settings: Settings,
     *,
     morphology: mx.array | None = None,
-    histogram_method: str = "mlx",
     fixed_columns: bool = False,
 ) -> dict[str, mx.array]:
     """Evaluate selected texture families under their effective aggregation settings.
@@ -434,7 +430,7 @@ def aggregated_texture_statistics(
         if "MCC" in names:
             denominators["MCC"] = mx.zeros((bins.shape[0],), dtype=mx.int32)
         matrices = _groups(
-            family, bins, mask, morphological, shape, ng, settings, mode, histogram_method,
+            family, bins, mask, morphological, shape, ng, settings, mode,
             fixed_columns, neighborhood, labels,
         )
         stream: Iterator[tuple[TextureMatrix, dict[str, mx.array] | None, mx.array | None, bool]]
@@ -483,7 +479,7 @@ def aggregated_texture_statistics(
                     assert matrix.column_count is not None
                     features = sparse_size_statistics(
                         matrix.cell_keys, matrix.counts, matrix.column_count, family, names,
-                        voxel_count=matrix.voxels, total_count=count, coalesced=True,
+                        voxel_count=matrix.voxels, total_count=count,
                     )
                 active = count > 0
             if single:

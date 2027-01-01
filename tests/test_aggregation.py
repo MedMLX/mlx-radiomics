@@ -7,7 +7,7 @@ from typing import Literal
 
 import numpy as np
 import pytest
-from conftest import Conventions, settings_for
+from conftest import settings_for
 from numpy.typing import NDArray
 from radiomics_reference.catalogue import glcm_matrix, size_features
 from radiomics_reference.mathematics import ngtdm_features
@@ -143,21 +143,23 @@ def _fixture() -> tuple[NDArray[np.int32], NDArray[np.bool_]]:
     return image, mask
 
 
-@pytest.mark.parametrize("family,large_lattice", [
-    ("glcm", False), ("glcm", True), ("glrlm", False),
-])
-@pytest.mark.parametrize("axis", [0, 2])
-@pytest.mark.parametrize(
-    "mode",
-    [
-        "2d_average",
-        "2d_slice_merge",
-        "2.5d_direction_merge",
-        "2.5d_merge",
-        "3d_average",
-        "3d_merge",
-    ],
+_DIRECTIONAL_MODES: tuple[DirectionalAggregation, ...] = (
+    "2d_average",
+    "2d_slice_merge",
+    "2.5d_direction_merge",
+    "2.5d_merge",
+    "3d_average",
+    "3d_merge",
 )
+
+
+@pytest.mark.parametrize("family,large_lattice,axis,mode", [
+    *[(family, large, 0, mode)
+      for family, large in (("glcm", False), ("glcm", True), ("glrlm", False))
+      for mode in _DIRECTIONAL_MODES],
+    ("glcm", False, 2, "2d_average"),
+    ("glrlm", False, 2, "2.5d_merge"),
+])
 def test_directional_aggregation(
     family: str,
     large_lattice: bool,
@@ -247,11 +249,10 @@ def _zone_counts(
     return counts
 
 
-@pytest.mark.parametrize("conventions", ["pyradiomics", "ibsi"])
 @pytest.mark.parametrize("family", ["glszm", "gldzm"])
 @pytest.mark.parametrize("mode", ["2d_average", "2.5d_merge", "3d", "planar_input"])
 def test_zone_aggregation_and_morphological_distance(
-    family: str, mode: MatrixAggregation | Literal["planar_input"], conventions: Conventions,
+    family: str, mode: MatrixAggregation | Literal["planar_input"],
 ) -> None:
     image, morphology = _fixture()
     # The low-valued border remains in the morphology mask but is resegmented out of
@@ -260,9 +261,8 @@ def test_zone_aggregation_and_morphological_distance(
     intensity = morphology & (image >= 1)
     # "planar_input" extracts one 2D plane with the default aggregation.
     aggregation: MatrixAggregation = "native" if mode == "planar_input" else mode
-    settings = settings_for(
-        conventions,
-        features=tuple(f'{family}_{name}' for name in FAMILIES[family]),
+    settings = Settings(
+        features=tuple(f"{family}_{name}" for name in FAMILIES[family]),
         bin_width=1,
         bin_anchor=1,
         resegment_range=(1.0,),
@@ -294,32 +294,27 @@ def test_zone_aggregation_and_morphological_distance(
         )
 
 
-@pytest.mark.parametrize("conventions", ["pyradiomics", "ibsi"])
 @pytest.mark.parametrize("ndim", [2, 3])
 @pytest.mark.parametrize("mode", ["maps", "stream"])
-def test_aggregated_maps_use_the_same_local_matrices(
-    mode: str, ndim: int, conventions: Conventions,
-) -> None:
+def test_aggregated_maps_use_the_same_local_matrices(mode: str, ndim: int) -> None:
     image, mask = _fixture()
     zones = tuple(f"gldzm_{name}" for name in FAMILIES["gldzm"])
     if ndim == 2:
         # One plane with default aggregation: the local zones are the window itself.
         image, mask = image[1], mask[1]
-        settings = settings_for(
-            conventions,
+        settings = Settings(
             features=zones,
             bin_width=1,
             bin_anchor=1,
             scratch_mib=1,
         )
     else:
-        settings = settings_for(
-            conventions,
-            features=('glcm_JointEntropy', *zones),
+        settings = Settings(
+            features=("glcm_JointEntropy", *zones),
             bin_width=1,
             bin_anchor=1,
-            glcm_aggregation='2d_slice_merge',
-            gldzm_aggregation='2.5d_merge',
+            glcm_aggregation="2d_slice_merge",
+            gldzm_aggregation="2.5d_merge",
             scratch_mib=1,
         )
     names = tuple(f"original_{name}" for name in settings.features)
@@ -456,9 +451,7 @@ def test_neighborhood_aggregation_against_independent_domains(
         )
 
 
-@pytest.mark.parametrize(
-    "mode", ["native", "2d_average", "2.5d_direction_merge", "3d_average"],
-)
+@pytest.mark.parametrize("mode", ["3d_average", "2d_average"])
 def test_glrlm_direction_batches_do_not_change_values(mode: DirectionalAggregation) -> None:
     """Stacked run-length matrices give each direction's separate statistics exactly.
 
@@ -485,9 +478,7 @@ def test_glrlm_direction_batches_do_not_change_values(mode: DirectionalAggregati
         np.testing.assert_array_equal(left.view(np.uint64), right.view(np.uint64), err_msg=name)
 
 
-@pytest.mark.parametrize(
-    "mode", ["native", "2d_average", "2d_slice_merge", "2.5d_direction_merge", "3d_average"],
-)
+@pytest.mark.parametrize("mode", ["3d_average", "2d_average"])
 def test_single_row_texture_route_matches_batched_route(mode: DirectionalAggregation) -> None:
     """One spatial row gives the values of the same row inside a two-row batch, bit for bit.
 

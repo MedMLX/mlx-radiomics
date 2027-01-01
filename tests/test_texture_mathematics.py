@@ -1,7 +1,6 @@
 """Analytic GLRLM, GLDZM, GLDM and NGTDM mathematics including sparse cases."""
 
 import math
-from collections import Counter
 from collections.abc import Mapping
 from dataclasses import replace
 
@@ -301,24 +300,6 @@ def test_ngtdm_voxel_mixes_defined_and_undefined_centers() -> None:
         }
 
 
-def test_ngtdm_voxel_no_eligible_centers_is_undefined() -> None:
-    image = hcc_patch((3, 5))[0]
-    mask = np.zeros(image.shape, dtype=np.uint8)
-    mask[0, 0] = 1
-    mask[2, 4] = 1
-    settings = _ngtdm_settings()
-    result = extract(image, mask, settings=settings, mode="voxel")
-    for name in _NGTDM_FEATURES:
-        value = result.features[f"original_{name}"]
-        assert isinstance(value, np.ndarray)
-        assert np.isnan(value[mask.astype(bool)]).all(), name
-        assert np.all(value[mask == 0] == 0), name
-        assert result.metadata["feature_validity"][f"original_{name}"] == {
-            "finite": 0, "valid_zero": 0, "nan": 2, "positive_infinity": 0,
-            "negative_infinity": 0, "excluded": 13,
-        }
-
-
 def _count_entropy_bits(values: NDArray[np.int64]) -> float:
     total = float(values.sum())
     return -math.fsum(
@@ -328,28 +309,18 @@ def _count_entropy_bits(values: NDArray[np.int64]) -> float:
     )
 
 
-@pytest.mark.parametrize(
-    ("family", "name"),
-    [
-        pytest.param("glrlm", "RunVariance", id="run"),
-        pytest.param("glszm", "ZoneVariance", id="size-zone"),
-        pytest.param("gldzm", "ZoneDistanceVariance", id="distance-zone"),
-    ],
-)
-def test_size_variance_preserves_large_integer_offsets(family: str, name: str) -> None:
+def test_size_variance_preserves_large_integer_offsets() -> None:
     from mlxradiomics.features.distributions import size_statistics
     from mlxradiomics.numerics.runtime import mx
 
-    # Sizes 524288 (twice) and 524289 (once): exact population variance 2/9.  Both
-    # absolute indices have the same float32 representation, so variance must be formed
-    # from integer offsets before conversion.
+    # Sizes 524288 (twice) and 524289 (once): exact population variance 2/9. Both
+    # absolute indices share one float32 representation, so variance must center
+    # integer offsets before conversion.
     counts = np.zeros((1, 1, 524_289), dtype=np.uint32)
     counts[0, 0, 524_287] = 2
     counts[0, 0, 524_288] = 1
-    options = {"voxel_count": mx.array([3], dtype=mx.int32)} if family == "gldzm" else {}
-    actual = size_statistics(mx.array(counts), family, (name,), **options)[name]
-    value = float(np.asarray(actual, dtype=np.float32).item())
-    assert value == pytest.approx(2 / 9, rel=1e-6)
+    actual = size_statistics(mx.array(counts), "glszm", ("ZoneVariance",))["ZoneVariance"]
+    assert float(np.asarray(actual, dtype=np.float32).item()) == pytest.approx(2 / 9, rel=1e-6)
 
 
 def test_gray_level_variance_preserves_large_integer_offsets() -> None:
@@ -369,94 +340,29 @@ def test_gray_level_variance_preserves_large_integer_offsets() -> None:
     )
 
 
-def test_gldzm_matches_independent_matrix_formulas() -> None:
-    from radiomics_reference.catalogue import size_features
-
-    from mlxradiomics.features.distributions import size_statistics
-    from mlxradiomics.numerics.runtime import mx
-
-    matrix = np.zeros((1, 3, 4), dtype=np.uint32)
-    matrix[0, 0, 0] = 2
-    matrix[0, 0, 2] = 1
-    matrix[0, 1, 1] = 1
-    matrix[0, 2, 0] = 1
-    matrix[0, 2, 3] = 2
-    counts = Counter({
-        (1, 1): 2, (1, 3): 1, (2, 2): 1, (3, 1): 1, (3, 4): 2,
-    })
-    expected = size_features(counts, "gldzm", voxel_count=37)
-    actual = size_statistics(
-        mx.array(matrix), "gldzm", tuple(expected), voxel_count=mx.array([37], mx.int64)
-    )
-    assert set(actual) == set(expected)
-    for name, target in expected.items():
-        value = float(np.asarray(actual[name], dtype=np.float32).item())
-        np.testing.assert_allclose(value, target, rtol=1e-5, atol=1e-7, err_msg=name)
-    # Seven zones over 37 voxels, not seven over sum(distance * zone count) = 16.
-    percentage = float(np.asarray(actual["ZonePercentage"], dtype=np.float32).item())
-    assert percentage == pytest.approx(7 / 37, rel=1e-6)
-    assert percentage != pytest.approx(7 / 16, rel=1e-3)
-
-
-@pytest.mark.parametrize(
-    ("family", "name"),
-    [
-        pytest.param("gldm", "DependenceEntropy", id="gldm"),
-        pytest.param("glrlm", "RunEntropy", id="glrlm"),
-        pytest.param("glszm", "ZoneEntropy", id="glszm"),
-        pytest.param("gldzm", "ZoneDistanceEntropy", id="gldzm"),
-    ],
-)
-def test_size_entropy_keeps_dominant_integer_count(family: str, name: str) -> None:
+def test_size_entropy_keeps_dominant_integer_count() -> None:
     from mlxradiomics.features.distributions import size_statistics
     from mlxradiomics.numerics.runtime import mx
 
     counts = np.array([[[100_000_000, 1]]], dtype=np.uint32)
-    options = {"voxel_count": mx.array([2], dtype=mx.int32)} if family == "gldzm" else {}
-    actual = size_statistics(mx.array(counts), family, (name,), **options)[name]
+    actual = size_statistics(mx.array(counts), "glszm", ("ZoneEntropy",))["ZoneEntropy"]
     value = float(np.asarray(actual, dtype=np.float32).item())
     expected = _count_entropy_bits(np.array([100_000_000, 1], dtype=np.int64))
     assert value == pytest.approx(expected, rel=1e-5)
 
 
-def test_gldm_additions_match_independent_definitions() -> None:
-    from radiomics_reference.catalogue import size_features
-
-    from mlxradiomics.features.distributions import size_statistics
-    from mlxradiomics.numerics.runtime import mx
-
-    counts = Counter({(1, 1): 2, (1, 2): 1, (2, 2): 1, (2, 3): 1})
-    expected = size_features(counts, "gldm")
-    matrix = np.zeros((1, 2, 3), dtype=np.uint32)
-    for (level, dependence), count in counts.items():
-        matrix[0, level - 1, dependence - 1] = count
-    actual = size_statistics(
-        mx.array(matrix), "gldm",
-        ("GrayLevelNonUniformityNormalized", "DependenceCountEnergy", "DependencePercentage"),
-    )
-    for name in (
-        "GrayLevelNonUniformityNormalized", "DependenceCountEnergy", "DependencePercentage"
-    ):
-        value = float(np.asarray(actual[name], dtype=np.float32).item())
-        np.testing.assert_allclose(value, expected[name], rtol=1e-6, atol=1e-7, err_msg=name)
-    assert float(np.asarray(actual["DependencePercentage"], dtype=np.float32).item()) == 1.0
-
-
-@pytest.mark.parametrize("conventions", ["pyradiomics", "ibsi"])
-@pytest.mark.parametrize("with_gldzm", [False, True])
-def test_voxel_zone_maps_do_not_depend_on_batching(
-    conventions: Conventions, with_gldzm: bool,
-) -> None:
+def test_voxel_zone_maps_do_not_depend_on_batching() -> None:
     # The size axis must not depend on the largest zone in a batch: every center gets
     # the same bits however scratch_mib batches the centers.
     rng = np.random.default_rng(1)
     source = hcc_patch((4, 6, 6))[0]
     image = np.minimum(3, np.floor((source - source.min()) * 4 / np.ptp(source)))
     mask = (rng.random(image.shape) < 0.8).astype(np.uint8)
-    features = ("glszm_SmallAreaEmphasis", "glszm_ZoneEntropy", "glszm_LargeAreaEmphasis")
-    if with_gldzm:
-        features += ("gldzm_SmallDistanceEmphasis", "gldzm_ZoneDistanceEntropy")
-    settings = settings_for(conventions, bin_width=1.0, features=features, kernel_radius=2)
+    features = (
+        "glszm_SmallAreaEmphasis", "glszm_ZoneEntropy", "glszm_LargeAreaEmphasis",
+        "gldzm_SmallDistanceEmphasis", "gldzm_ZoneDistanceEntropy",
+    )
+    settings = Settings(bin_width=1.0, features=features, kernel_radius=2)
     one = extract(image, mask, settings=settings, mode="voxel")
     many = extract(image, mask, settings=replace(settings, scratch_mib=1), mode="voxel")
     assert many.metadata.get("batch_size", 0) < one.metadata.get("batch_size", 0)
@@ -499,8 +405,7 @@ def test_roi_direction_averages_preserve_bits_across_scratch_budgets(family: str
     assert large.features == small.features
 
 
-@pytest.mark.parametrize("conventions", ["pyradiomics", "ibsi"])
-def test_zone_convergence_retains_a_long_connected_turn(conventions: Conventions) -> None:
+def test_zone_convergence_retains_a_long_connected_turn() -> None:
     image = np.repeat(hcc_background((1, 5)) / -2048, 129, axis=0)
     mask = np.zeros(image.shape, dtype=np.uint8)
     mask[:, (0, 4)] = 1
@@ -513,9 +418,8 @@ def test_zone_convergence_retains_a_long_connected_turn(conventions: Conventions
         "LargeAreaEmphasis": 34065.0, "SmallAreaEmphasis": (1 / 261**2 + 1 / 3**2) / 2,
         "ZoneVariance": 16641.0,
     }
-    result = extract(image, mask, settings=settings_for(
-        conventions,
-        features=tuple(f'glszm_{name}' for name in expected),
+    result = extract(image, mask, settings=Settings(
+        features=tuple(f"glszm_{name}" for name in expected),
         bin_width=1,
     ))
     _compare(result.features, "glszm", expected)

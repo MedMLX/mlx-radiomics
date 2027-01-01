@@ -182,13 +182,8 @@ def convolve_nd(
     constant: float,
     *,
     window: tuple[slice, ...] | None = None,
-    slab_voxels: int | None = _SLAB_VOXELS,
 ) -> mx.array:
-    """Convolve on the requested output grid, optionally in 3-D slabs.
-
-    ``slab_voxels`` controls temporary MLX unfold storage by evaluating the
-    output in axis-0 slabs, with at least one output plane per call.
-    """
+    """Convolve on the requested output grid, evaluating 3-D volumes in bounded slabs."""
     widths = [(size // 2, size // 2) for size in kernel.shape]
     padded = _convolution_source(image, widths, padding, constant, window)
     # MLX convolution is cross-correlation; flip the kernel for Eq. 2.2.
@@ -203,9 +198,9 @@ def convolve_nd(
             length - taps + 1 for length, taps in zip(padded.shape, kernel.shape, strict=True)
         )
         plane = height * width
-        if slab_voxels is None or depth * plane <= slab_voxels:
+        if depth * plane <= _SLAB_VOXELS:
             return mx.conv3d(volume, weight)[0, :, :, :, 0]
-        rows = max(1, slab_voxels // plane)
+        rows = max(1, _SLAB_VOXELS // plane)
         slabs: list[mx.array] = []
         for start in range(0, depth, rows):
             stop = min(start + rows, depth)

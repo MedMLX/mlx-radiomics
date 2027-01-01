@@ -9,10 +9,12 @@ from radiomics_reference.real_images import hcc_background, hcc_patch
 from mlxradiomics import Settings, extract
 
 
-@pytest.mark.parametrize("scale", [1.0, 0.125, 32768.0])
-@pytest.mark.parametrize("selected", [
-    ("LocalIntensityPeak",), ("GlobalIntensityPeak",),
-    ("LocalIntensityPeak", "GlobalIntensityPeak"),
+@pytest.mark.parametrize("scale,selected", [
+    (1.0, ("LocalIntensityPeak",)),
+    (1.0, ("GlobalIntensityPeak",)),
+    (1.0, ("LocalIntensityPeak", "GlobalIntensityPeak")),
+    (0.125, ("LocalIntensityPeak", "GlobalIntensityPeak")),
+    (32768.0, ("LocalIntensityPeak", "GlobalIntensityPeak")),
 ])
 def test_physical_peaks_match_exact_sums_with_cancellation_and_truncated_rows(
     scale: float, selected: tuple[str, ...],

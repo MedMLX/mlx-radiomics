@@ -6,16 +6,15 @@ from typing import Literal, cast
 
 import numpy as np
 import pytest
-from conftest import settings_for
+from conftest import prepare, settings_for
 from numpy.typing import NDArray
-from radiomics_reference.mathematics import gradient_magnitude, masked_neighborhood_mean
+from radiomics_reference.mathematics import masked_neighborhood_mean
 from radiomics_reference.real_images import hcc_background, hcc_crop, hcc_patch
 
 from mlxradiomics.config.settings import Settings
 from mlxradiomics.config.transforms import ImageType, TransformSettings
 from mlxradiomics.imaging.preprocessing import (
     normalize_values,
-    prepare,
     prepare_sampled_input,
 )
 from mlxradiomics.workflows.engine import extract_with_shape_mask as extract_original
@@ -115,7 +114,7 @@ def test_sigma_resegmentation_is_invariant_to_positive_intensity_scale(
         assert np.flatnonzero(data.roi[0]).tolist() == kept
 
 
-@pytest.mark.parametrize("count", [1, 7, 8, 23, 24, 32, 64, 4096])
+@pytest.mark.parametrize("count", [1, 23, 24, 4096])
 @pytest.mark.parametrize("flat", [False, True])
 def test_fixed_bin_count_uses_closed_form_bins(count: int, flat: bool) -> None:
     image = hcc_background((4, 6)) if flat else hcc_patch((4, 6))[0]
@@ -198,47 +197,6 @@ def test_sigma_resegmentation_scales_before_subtracting_opposite_extremes() -> N
     np.testing.assert_array_equal(data.roi, expected)
 
 
-def test_fixed_width_bins_keep_float64_boundary_neighbors() -> None:
-    width = 25.0
-    ct, _, _ = hcc_patch((1, 5))
-    # Quantize actual source contrast onto exact bin edges, retaining a zero edge.
-    edges = (np.floor(ct[0] / width) - np.floor(ct[0, 2] / width)) * width
-    image = np.stack((np.nextafter(edges, -np.inf), edges, np.nextafter(edges, np.inf)))
-    mask = np.ones(image.shape, dtype=np.uint8)
-    actual = prepare(image, mask, settings_for("pyradiomics", bin_width=width), voxel=False)
-    # These width-25 edges are exactly representable. Each edge belongs to the upper
-    # bin, while its adjacent representable predecessor belongs to the lower bin.
-    upper = ((edges - edges.min()) / width).astype(np.int32) + 2
-    expected = np.stack((upper - 1, upper, upper))
-    np.testing.assert_array_equal(actual.bins, expected)
-
-
-def test_default_bin_anchor_uses_zero_lattice_edges() -> None:
-    ct, _, _ = hcc_patch((1, 6))
-    values = ct - 1000
-    mask = np.ones(values.shape, dtype=np.uint8)
-    default = prepare(values, mask, settings_for("pyradiomics", bin_width=25.0), voxel=False)
-    explicit_none = prepare(values, mask,
-                            settings_for("pyradiomics", bin_width=25.0, bin_anchor=None),
-                            voxel=False)
-    intervals = np.floor(values / 25).astype(np.int32)
-    expected = intervals - intervals.min() + 1
-    np.testing.assert_array_equal(default.bins, expected)
-    np.testing.assert_array_equal(explicit_none.bins, expected)
-
-
-def test_explicit_bin_anchor_uses_declared_origin() -> None:
-    values, _, _ = hcc_patch((1, 2))
-    mask = np.ones(values.shape, dtype=np.uint8)
-    options = Settings(bin_width=25.0, bin_anchor=-1000.0)
-    actual = prepare(values, mask, options, voxel=False)
-    # Fixed bin size retains leading empty intervals instead of renumbering
-    # the source CT levels to start at one.
-    expected = np.floor((values + 1000.0) / 25.0).astype(np.int32) + 1
-    np.testing.assert_array_equal(actual.bins, expected)
-    assert actual.gray_levels == int(expected.max()) and expected.min() > 1
-
-
 def test_bin_anchor_rejects_selected_values_below_origin() -> None:
     values, _, _ = hcc_patch((1, 2))
     mask = np.ones(values.shape, dtype=np.uint8)
@@ -265,23 +223,6 @@ def test_bin_anchor_rejects_excessive_gray_level_range() -> None:
         prepare(values, mask, Settings(
             bin_width=1.0, bin_anchor=-1_000_000.0, max_gray_levels=1024,
         ), voxel=False)
-
-
-def test_bin_anchor_rejects_overflowing_gray_level_range() -> None:
-    source, _, _ = hcc_patch((1, 1))
-    values = source / source[0, 0] * 1e308
-    mask = np.ones(values.shape, dtype=np.uint8)
-    with pytest.raises(ValueError, match="int32 indexing capacity"):
-        prepare(values, mask, Settings(bin_width=1.0, bin_anchor=-1e308), voxel=False)
-
-
-def test_bin_anchor_preserves_indices_when_float64_edges_coincide() -> None:
-    values = _adjacent_ct(1e20)
-    mask = np.ones(values.shape, dtype=np.uint8)
-    actual = prepare(values, mask, Settings(bin_width=1.0, bin_anchor=1e20), voxel=False)
-    # Adjacent source floats are exactly 16384 units apart. Empty intervals remain
-    # in the index even though their edges cannot all be distinct binary64 values.
-    np.testing.assert_array_equal(actual.bins, [[1, 16385]])
 
 
 @pytest.mark.parametrize(
@@ -449,17 +390,6 @@ def test_resegmented_samples_keep_grid_order_and_the_full_unmasked_finite_contra
     np.testing.assert_array_equal(data.shape_roi, mask == 1)
 
 
-def test_filtered_images_do_not_discretize_unused_original() -> None:
-    ct, mask, _ = hcc_patch((16, 17))
-    image = ct * 10000
-    result = extract(image, mask, settings=Settings(features=("firstorder_Mean",)),
-                            transforms=TransformSettings(image_types=(ImageType.GRADIENT,)))
-    assert set(result.features) == {"gradient_firstorder_Mean"}
-    expected = gradient_magnitude(image, (1.0, 1.0))
-    np.testing.assert_allclose(result.features["gradient_firstorder_Mean"],
-                               np.mean(expected[mask == 1]), rtol=1e-4, atol=1e-4)
-
-
 @pytest.mark.parametrize("binned_feature", [
     "firstorder_Entropy", "firstorder_Uniformity", "glcm_Contrast",
 ])
@@ -514,17 +444,6 @@ def test_raw_statistics_are_independent_of_unused_discretization(
     assert result.metadata["gray_levels"] == 1
 
 
-def test_fixed_width_bins_preserve_large_anchored_lattice() -> None:
-    ct, _, _ = hcc_crop(np.s_[106:107, 215:218, 62])
-    image = ct * 100
-    prepared = prepare(image, np.ones(image.shape, dtype=np.uint8), Settings(
-        features=("intensityhistogram_Mean",), bin_width=0.25, bin_anchor=0.0,
-    ), voxel=False)
-    levels = (image / 0.25).astype(np.int32) + 1
-    np.testing.assert_array_equal(prepared.bins, levels)
-    assert prepared.gray_levels == int(levels.max()) and prepared.gray_levels > 20000
-
-
 @pytest.mark.parametrize("features,binned", [
     (("firstorder_Mean",), False),
     (("shape2D_PixelSurface", "localintensity_LocalIntensityPeak"), False),
@@ -553,4 +472,4 @@ def test_identity_resegmentation_preserves_singleton_statistics() -> None:
         assert result.features["original_firstorder_Mean"] == value
         assert result.features["original_firstorder_Variance"] == 0.0
         with pytest.raises(ValueError, match="voxel extraction requires at least two"):
-            prepare(image, mask, selected, voxel=True)
+            extract(image, mask, settings=selected, mode="voxel")

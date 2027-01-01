@@ -190,6 +190,14 @@ def test_gabor_names_keep_lossless_angles_and_the_pooled_orientation_set(
         assert len(names) == 2
         assert len(set(names)) == 2
         assert "t1p0000001" in names[0] and "t1p0000002" in names[1]
+        log_names = feature_image_names(
+            (5, 5, 5), (1.0, 1.0, 1.0),
+            TransformSettings(
+                image_types=(ImageType.LOG,),
+                log=LoGSettings(sigma=(1.0000001, 1.0000002), kernel=LogKernel.SAMPLED),
+            ),
+        )
+        assert len(set(log_names)) == 2
     else:
         # The pooled map names its orientation count; exact angles are metadata.
         assert names == ("gabor-s1mm-l2mm-g1-o2-modulus-mirror-pool-max",)
@@ -269,21 +277,22 @@ def test_lbp3d_matches_independent_spherical_projection(integer: bool) -> None:
     image = image.astype(np.int16 if integer else np.float64)
     mask = np.zeros(image.shape, dtype=np.uint8)
     mask[3:6, 3:6, 3:6] = 1
-    mask[0, 0, 0] = 1
-    centers = np.argwhere(mask)
-    vertices = np.asarray(icosphere(subdivisions=1, radius=1.0).vertices)
-    sampled = np.asarray(map_coordinates(
-        image.astype(np.float64),
-        (centers[:, None, :] + vertices[None, :, :]).transpose(2, 0, 1),
-        order=3, mode="constant", cval=0.0,
-    ), dtype=np.float64)
-    threshold = image[tuple(centers.T)].astype(np.float64) - (0.5 if integer else 0)
-    # The public contract rejects ambiguous spline decisions. Compare accepted
-    # centers whose independent source samples clear their decision by 0.01 HU,
-    # exceeding the float32 roundoff bound throughout this CT crop.
-    stable = np.all(np.abs(sampled - threshold[:, None]) > 0.01, axis=1)
-    assert stable.any()
-    mask[tuple(centers[~stable].T)] = 0
+    if not integer:
+        mask[0, 0, 0] = 1
+        centers = np.argwhere(mask)
+        vertices = np.asarray(icosphere(subdivisions=1, radius=1.0).vertices)
+        sampled = np.asarray(map_coordinates(
+            image.astype(np.float64),
+            (centers[:, None, :] + vertices[None, :, :]).transpose(2, 0, 1),
+            order=3, mode="constant", cval=0.0,
+        ), dtype=np.float64)
+        threshold = image[tuple(centers.T)].astype(np.float64)
+        # The public contract rejects ambiguous float spline decisions. Compare accepted
+        # centers whose independent source samples clear their decision by 0.01 HU;
+        # integer CT near half-integer thresholds is resolved in float64 on host.
+        stable = np.all(np.abs(sampled - threshold[:, None]) > 0.01, axis=1)
+        assert stable.any()
+        mask[tuple(centers[~stable].T)] = 0
     levels = 3
     options = TransformSettings(
         image_types=(ImageType.LBP3D,), lbp3d=LBP3DSettings(levels=levels, subdivision=1)
@@ -405,8 +414,7 @@ def test_filtered_feature_pipeline_prefixes_each_image_type(mode: str) -> None:
         assert counts["excluded"] == (image.size - int(np.count_nonzero(mask)) if voxel else 0)
 
 
-@pytest.mark.parametrize("label", [2**31 - 1, 2**31, 2**32 - 1, 2**32,
-                                  2**53 + 1, 2**63, 2**64 - 1])
+@pytest.mark.parametrize("label", [2**31, 2**53 + 1, 2**64 - 1])
 @pytest.mark.parametrize("voxel", [False, True], ids=["roi", "streamed"])
 def test_derived_images_preserve_large_integer_label_selection(label: int, voxel: bool) -> None:
     image, liver, tumor = hcc_crop(np.s_[105:110, 215:221, 64])

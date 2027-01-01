@@ -44,16 +44,6 @@ def _value(values: dict[str, mx.array], name: str) -> float:
     return float(np.asarray(values[name], dtype=np.float32).item())
 
 
-def test_histogram_statistics_all_twenty_three_outputs() -> None:
-    # Counts [2, 1, 0, 1] over levels 1..4; every expected value is derived directly.
-    bins = mx.array([[1, 1, 2, 4]], dtype=mx.int32)
-    valid = mx.array([[True, True, True, True]])
-    actual = histogram_statistics(bins, valid, 4)
-    assert set(actual) == set(EXPECTED)
-    for name, target in EXPECTED.items():
-        assert _value(actual, name) == pytest.approx(target, rel=1e-6, abs=1e-6), name
-
-
 def test_histogram_batch_constant_row_and_invalid_values() -> None:
     # Row 0 is the analytic four-value histogram.  Row 1 is a constant level-3 row;
     # levels 4, 5 and 6 carry out-of-range dummy bins in invalid positions.  Global
@@ -62,6 +52,7 @@ def test_histogram_batch_constant_row_and_invalid_values() -> None:
     valid = mx.array([[True, True, True, True, False, False],
                       [True, True, True, False, False, False]])
     actual = histogram_statistics(bins, valid, 4)
+    assert set(actual) == set(EXPECTED)
     for name, target in EXPECTED.items():
         values = np.asarray(actual[name], dtype=np.float32)
         assert values[0] == pytest.approx(target, rel=1e-6, abs=1e-6), name

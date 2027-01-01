@@ -66,7 +66,6 @@ def glcm_matrices(
     shape: tuple[int, ...],
     ng: int,
     settings: Settings,
-    method: str,
 ) -> Iterator[TextureMatrix]:
     """Yield one optionally symmetric GLCM for each admitted direction.
 
@@ -117,7 +116,7 @@ def glcm_matrices(
             mx.reshape(spatial_bins[right], valid.shape),
             valid,
             ng,
-            method=method,
+            method="mlx",
         )
         if settings.symmetrical_glcm:
             counts = counts + mx.swapaxes(counts, 1, 2)

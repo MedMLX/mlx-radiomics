@@ -35,7 +35,6 @@ from mlxradiomics.imaging.preprocessing import (
 )
 from mlxradiomics.numerics.runtime import (
     mx,
-    releases_cache,
     require_retained_capacity,
     validate_map_dtype,
 )
@@ -45,29 +44,6 @@ from mlxradiomics.workflows.roi import extract_roi
 PREPROCESSING_DESCRIPTION = (
     "host normalization, resegmentation and discretization; native Metal image filters/features"
 )
-
-
-@releases_cache
-def extract(
-    image: HostArray,
-    mask: HostArray,
-    *,
-    settings: Settings | None = None,
-    spacing: tuple[float, ...] | None = None,
-    voxel: bool = False,
-    histogram_method: str = "mlx",
-    voxel_sink: VoxelSink | None = None,
-    map_dtype: MapDtype = "float64",
-) -> Result:
-    """Extract original-image features, trimming the Metal cache after a standalone call.
-
-    See :func:`extract_with_shape_mask` for processing and
-    :func:`mlxradiomics.workflows.extraction.extract` for public extraction options.
-    """
-    return extract_with_shape_mask(
-        image, mask, settings=settings, spacing=spacing, voxel=voxel,
-        histogram_method=histogram_method, voxel_sink=voxel_sink, map_dtype=map_dtype,
-    )
 
 
 type RoiBounds = tuple[tuple[int, ...], tuple[int, ...]]
@@ -144,7 +120,6 @@ def extract_with_shape_mask(
     settings: Settings | None = None,
     spacing: tuple[float, ...] | None = None,
     voxel: bool = False,
-    histogram_method: str = "mlx",
     voxel_sink: VoxelSink | None = None,
     map_dtype: MapDtype = "float64",
     shape_mask: HostArray | None = None,
@@ -163,10 +138,7 @@ def extract_with_shape_mask(
     Direct ROI extraction prepares and discretizes only the window every selected
     feature reads (``input_window``); the complete source is still checked for exact
     64-bit integer conversion, and normalization retains the complete image.
-    This is the implementation of ``extract``.
     """
-    if histogram_method not in {"mlx", "metal"}:
-        raise ValueError("histogram_method must be mlx or metal")
     if voxel_sink is not None and not voxel:
         raise ValueError("voxel_sink requires voxel=True")
     validate_map_dtype(map_dtype)
@@ -285,7 +257,7 @@ def extract_with_shape_mask(
         "precision": "float32",
         "voxel": voxel,
         "spacing": spacing,
-        "histogram_method": histogram_method,
+        "histogram_method": "mlx",
         "preprocessing": PREPROCESSING_DESCRIPTION,
         "gray_levels": data.gray_levels,
         "runtime": {
@@ -315,7 +287,7 @@ def extract_with_shape_mask(
             del sampled
             assert voxel_window is not None
             features, memory = extract_voxels(
-                data, settings, dtype, prod(spacing), histogram_method, voxel_sink, validity, ivh,
+                data, settings, dtype, prod(spacing), voxel_sink, validity, ivh,
                 map_dtype, source_shape=source_shape, window=voxel_window,
             )
             metadata.update(
@@ -332,7 +304,7 @@ def extract_with_shape_mask(
                 metadata["first_order_cache_bytes"] = memory["first_order_cache_bytes"]
         else:
             features = extract_roi(
-                data, settings, dtype, prod(spacing), histogram_method, spacing, ivh, sampled,
+                data, settings, dtype, prod(spacing), spacing, ivh, sampled,
             )
             for name, value in features.items():
                 # extract_roi returns Python floats; classify them without allocating scalar

@@ -513,32 +513,6 @@ def prepare_derived_input(
     )
 
 
-def prepare(image: HostArray, mask: HostArray, settings: Settings, *, voxel: bool) -> Prepared:
-    """Prepare, validate and discretize the sampled voxels into gray-level bins.
-
-    Binning uses ``settings.bin_count`` if set, otherwise ``settings.bin_width``. With a
-    fixed width, an explicit ``settings.bin_anchor`` fixes the first edge and gray level 1
-    at the anchor; ``None`` follows ``settings.bin_origin``: the absolute resegmentation
-    lower bound (else the sampled minimum) for ``"resegment-or-minimum"``, or a zero-origin
-    lattice, renumbered from the minimum bin, for ``"zero-lattice"``.
-    Nonconstant fixed-count bins use exact source-value thresholds and include the maximum
-    in the final bin. A constant ROI uses bin 1 for ``constant_roi_bin="first"`` and the
-    midpoint bin ``bin_count // 2 + 1`` for ``"middle"``. When only shape
-    features are selected, binning is skipped (``bins=None``, one gray level).
-    The same applies when selected intensity features read only source intensities
-    (first-order features except Entropy and Uniformity): unused bin settings cannot
-    restrict their input domain.
-
-    Raises:
-        ValueError: As ``prepare_sampled_input``, or if the gray-level count exceeds
-            ``settings.max_gray_levels`` or the sampled values lie below ``bin_anchor`` or
-            below the absolute resegmentation bound that anchors IBSI fixed-width bins
-            (possible only for unmasked voxel kernels).
-    """
-    data, selected = prepare_sampled_input(image, mask, settings, voxel=voxel)
-    return discretize_prepared(data, selected, settings)
-
-
 def discretize_prepared(
     data: PreparedInput, selected: NDArray[np.float64], settings: Settings,
 ) -> Prepared:

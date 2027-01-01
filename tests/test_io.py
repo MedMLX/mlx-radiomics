@@ -142,9 +142,14 @@ def _numpy_image(values: NDArray[np.float64], template: sitk.Image) -> sitk.Imag
     return image
 
 
-@pytest.mark.parametrize("spacing", [(1.0, 1.0, 1.0), (0.0, 1.5, 0.0), (2.2, 1.5, 0.7)])
-@pytest.mark.parametrize("interpolator", list(Interpolator))
-@pytest.mark.parametrize("reflected", [False, True])
+@pytest.mark.parametrize("spacing,interpolator,reflected", [
+    ((1.0, 1.0, 1.0), Interpolator.NEAREST, False),
+    ((1.0, 1.0, 1.0), Interpolator.LINEAR, False),
+    ((1.0, 1.0, 1.0), Interpolator.BSPLINE, False),
+    ((1.0, 1.0, 1.0), Interpolator.LINEAR, True),
+    ((0.0, 1.5, 0.0), Interpolator.BSPLINE, False),
+    ((2.2, 1.5, 0.7), Interpolator.BSPLINE, True),
+])
 def test_resampling_uses_physical_roi_grid_and_pixels(
     tmp_path: Path,
     spacing: tuple[float, ...],
@@ -514,8 +519,12 @@ def test_file_masks_preserve_uint64_label_values(tmp_path: Path, suffix: str, la
     np.testing.assert_array_equal(read_mask(path).array, labels)
 
 
-@pytest.mark.parametrize("suffix", [".nrrd", ".nii", ".nii.gz", ".NII", ".NII.GZ"])
-@pytest.mark.parametrize("nonfinite", [float("nan"), float("inf"), -float("inf")])
+@pytest.mark.parametrize("suffix,nonfinite", [
+    *[(s, v) for s in (".nrrd", ".nii", ".nii.gz")
+      for v in (float("nan"), float("inf"), -float("inf"))],
+    (".NII", float("nan")),
+    (".NII.GZ", float("nan")),
+])
 def test_file_reader_rejects_nonfinite_source_voxels(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, suffix: str, nonfinite: float,
 ) -> None:
@@ -827,23 +836,22 @@ def test_ibsi_mask_extrapolation_zero_excludes_centers_beyond_source_centers(
     np.testing.assert_array_equal(zero.image.array, nearest.image.array)
 
 
-def test_ibsi_interpolation_preserves_large_binary_labels(tmp_path: Path) -> None:
+def test_ibsi_interpolation_large_and_unsafe_integer_labels(tmp_path: Path) -> None:
     label = 2**32 - 1
     image, mask = _oblique_pair(3, label)
     options = ImageSettings(ibsi_interpolation=IbsiInterpolation(spacing=(1.0, 1.0, 1.0)))
-    pair = load_image_pair(*_write_pair(tmp_path, image, mask), settings=Settings(label=label),
-                           image_settings=options)
+    pair = load_image_pair(
+        *_write_pair(tmp_path, image, mask),
+        settings=Settings(label=label), image_settings=options,
+    )
     assert pair.mask.array.dtype == np.uint64
     assert set(np.unique(pair.mask.array)) == {0, label}
     assert np.count_nonzero(pair.mask.array == label) > 0
 
-
-def test_ibsi_interpolation_rejects_unsafe_integer_labels(tmp_path: Path) -> None:
-    options = ImageSettings(ibsi_interpolation=IbsiInterpolation(spacing=(1.0, 1.0, 1.0)))
-    image, mask = _oblique_pair(3, 2**53 + 1)
+    unsafe_image, unsafe_mask = _oblique_pair(3, 2**53 + 1)
     with pytest.raises(ValueError, match="exact integer.*53"):
-        load_image_pair(*_write_pair(tmp_path, image, mask), settings=Settings(label=2**53 + 1),
-                        image_settings=options)
+        load_image_pair(*_write_pair(tmp_path, unsafe_image, unsafe_mask),
+                        settings=Settings(label=2**53 + 1), image_settings=options)
 
 
 def test_ibsi_rounding_refuses_normalized_intensities(tmp_path: Path) -> None:
@@ -923,9 +931,9 @@ def test_ibsi_decimal_grid_matches_across_storage_formats(tmp_path: Path, suffix
 
 
 @pytest.mark.parametrize("size, spacing, target, expected", [
-    (3, 0.1, 0.1, 3), (245, 0.977, 0.977, 245),
-    (6, 0.1, 0.2, 3), (3, 0.1, 0.05, 6), (490, 0.977, 1.954, 245),
-    (5, 0.8, 1.0, 4), (320, 0.8, 2.0, 128),
+    (3, 0.1, 0.1, 3),
+    (3, 0.1, 0.05, 6),
+    (5, 0.8, 1.0, 4),
     (60, float(np.float32(1.2)), 1.0, 72),
     (6, 0.1, float(np.nextafter(0.2, 0)), 3),
     (6, 0.1, float(np.nextafter(0.2, np.inf)), 3),

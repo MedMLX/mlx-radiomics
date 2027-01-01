@@ -7,12 +7,20 @@ import numpy as np
 from numpy.typing import NDArray
 
 from mlxradiomics.config.settings import Settings
+from mlxradiomics.contracts.types import HostArray
 from mlxradiomics.features.shape import shape_statistics
+from mlxradiomics.imaging.preprocessing import Prepared, discretize_prepared, prepare_sampled_input
 from mlxradiomics.numerics.runtime import mx
 
 # Named convention sets exercised by parametrized tests; "ibsi" is the Settings default.
 # "pyradiomics" selects the non-default value of each convention-dependent Settings field.
 type Conventions = Literal["pyradiomics", "ibsi"]
+
+
+def prepare(image: HostArray, mask: HostArray, settings: Settings, *, voxel: bool) -> Prepared:
+    """Prepare and discretize sampled voxels for host-discretization tests."""
+    data, selected = prepare_sampled_input(image, mask, settings, voxel=voxel)
+    return discretize_prepared(data, selected, settings)
 
 
 def settings_for(conventions: Conventions, **fields: object) -> Settings:

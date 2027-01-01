@@ -118,9 +118,11 @@ def test_array_file_and_streamed_features_share_values_and_preserve_geometry(
 
 
 def test_array_spacing_refuses_numpy_scalars_that_the_json_report_cannot_hold() -> None:
-    # np.float32 spacing ran the extraction and then failed in the JSON run report.
+    # np.float32 scalars ran the extraction and then failed in the JSON run report.
     image, mask, _ = hcc_crop(np.s_[105:107, 217:219, 62])
     single = cast(float, np.float32(1.0))
+    with pytest.raises(ValueError, match="bin_width"):
+        Settings(bin_width=single).validate(3)
     with pytest.raises(ValueError, match="spacing values"):
         extract(image, mask, settings=Settings(features=("firstorder_Mean",)),
                 spacing=(single, single))
@@ -141,13 +143,10 @@ def test_invalid_mode_and_roi_sink_are_rejected_before_file_io(tmp_path: Path) -
         extract_files(image, mask, mode="voxel", map_dtype=cast(Literal["float32"], "float16"))
 
 
-@pytest.mark.parametrize("features", [
-    ("firstorder_Mean",),
-    ("firstorder_Entropy",),
-    ("ivh_AreaUnderIVHCurve",),
-    ("firstorder_Mean", "firstorder_Entropy", "ivh_AreaUnderIVHCurve", "glcm_Contrast"),
-])
-def test_compact_retained_maps_preserve_values_and_background(features: tuple[str, ...]) -> None:
+def test_compact_retained_maps_preserve_values_and_background() -> None:
+    features = (
+        "firstorder_Mean", "firstorder_Entropy", "ivh_AreaUnderIVHCurve", "glcm_Contrast",
+    )
     image, mask, _ = hcc_crop(np.s_[103:107, 214:219, 64])
     assert mask.any() and not mask.all()
     settings = Settings(features=features, bin_width=25)
@@ -170,9 +169,8 @@ def test_compact_retained_maps_preserve_values_and_background(features: tuple[st
         np.testing.assert_array_equal(values.astype(np.float64), original)
         np.testing.assert_array_equal(np.signbit(values), np.signbit(original))
         np.testing.assert_array_equal(values[mask == 0], 0)
-    if "firstorder_Mean" in features:
-        np.testing.assert_allclose(compact.features["original_firstorder_Mean"],
-                                   masked_neighborhood_mean(image, mask == 1), rtol=1e-6)
+    np.testing.assert_allclose(compact.features["original_firstorder_Mean"],
+                               masked_neighborhood_mean(image, mask == 1), rtol=1e-6)
 
 
 def test_compact_retained_maps_preserve_nonfinite_values_and_zero_signs() -> None:

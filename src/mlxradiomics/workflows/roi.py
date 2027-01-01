@@ -172,7 +172,6 @@ def _roi_intensity(
     settings: Settings,
     dtype: mx.Dtype,
     volume: float,
-    method: str,
     spacing: tuple[float, ...],
     ivh: IVHLattice | None,
     sampled: NDArray[np.float64],
@@ -212,8 +211,6 @@ def _roi_intensity(
         else:
             source = prepare_first_order_source(
                 sampled,
-                np.broadcast_to(np.bool_(True), sampled.shape),
-                sampled=sampled,
                 integer_bounds=data.integer_source_bounds,
             )
             inputs = first_order_inputs(first_names, source, shift=settings.voxel_array_shift)
@@ -306,11 +303,10 @@ def _roi_intensity(
                 data.gray_levels,
                 settings,
                 morphology=morphology,
-                histogram_method=method,
             )
         )
     elif any(name.startswith("glcm_") for name in settings.features):
-        values.update(aggregate_roi_glcm(bins, mask, data.gray_levels, settings, dtype, method))
+        values.update(aggregate_roi_glcm(bins, mask, data.gray_levels, settings, dtype))
     if not explicit:
         values.update(
             texture_statistics(
@@ -329,7 +325,6 @@ def extract_roi(
     settings: Settings,
     dtype: mx.Dtype,
     volume: float,
-    method: str,
     spacing: tuple[float, ...],
     ivh: IVHLattice | None,
     sampled: NDArray[np.float64],
@@ -342,7 +337,7 @@ def extract_roi(
     window = _roi_window(data, settings) if spatial else None
     shape = data.image[window].shape if window is not None else data.image.shape
     check_roi_count_buffers(shape, data.gray_levels, settings)
-    values = _roi_intensity(data, settings, dtype, volume, method, spacing, ivh, sampled, window)
+    values = _roi_intensity(data, settings, dtype, volume, spacing, ivh, sampled, window)
     values.update(_roi_shapes(data, settings, spacing))
     selected = {name: values[name] for name in settings.features}
     evaluate(*selected.values())

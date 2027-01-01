@@ -5,8 +5,7 @@ returns untyped. These protocols describe only calls used here, verified against
 the installed ``axes``, ``figure``, and ``backend_bases`` signatures.
 """
 
-import os
-from typing import BinaryIO, Literal, Protocol, cast
+from typing import Literal, Protocol, cast
 
 import numpy as np
 from matplotlib.axes import Axes
@@ -65,7 +64,6 @@ class FigureDrawing(Protocol):
     ) -> Colorbar: ...
     def subfigures(self, *, nrows: int, squeeze: Literal[False]) -> NDArray[np.object_]: ...
     def subplots(self, *, ncols: int, squeeze: Literal[False]) -> NDArray[np.object_]: ...
-    def savefig(self, path: str | os.PathLike[str] | BinaryIO, *, dpi: int = 200) -> None: ...
 
 
 def new_figure(*, figsize: tuple[float, float]) -> Figure:

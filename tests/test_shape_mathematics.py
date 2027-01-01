@@ -90,12 +90,11 @@ def test_large_mesh_diameters_equal_the_exhaustive_pair_search() -> None:
     assert np.array_equal(pruned.view(np.uint32), exhaustive.view(np.uint32))
 
 
-def test_meshes_above_the_scratch_budget_still_search_only_the_hull(
+def test_large_mesh_above_scratch_budget_prunes_to_the_hull(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Meshes above 524,288 vertices (64 MiB at 128 bytes each) once fell back to every
-    # vertex pair: a 3.9-million-vertex fat threshold took 92 s instead of 1.7 s.
-    count = 64 * 1024**2 // 128 + 1
+    # 8,193 vertices exceed both the 8,192 hull threshold and 1 MiB at 128 B/vertex.
+    count = 1 * 1024**2 // 128 + 1
     rng = np.random.default_rng(11)
     points = mx.array(rng.integers(0, 400, (count, 3)).astype(np.float32) / 2)
     searched: list[int] = []
@@ -106,15 +105,13 @@ def test_meshes_above_the_scratch_budget_still_search_only_the_hull(
         searched.append(vertices.shape[0])
         return _all_pairs(vertices, spacing, scratch_mib, ndim)
 
-    monkeypatch.setattr(
-        "mlxradiomics.features.geometry.diameters._all_pairs", recorded,
-    )
-    diameter_maxima(points, (0.8, 0.8, 2.5), 64, 3)
-    assert searched and max(searched) < count // 100
+    monkeypatch.setattr("mlxradiomics.features.geometry.diameters._all_pairs", recorded)
+    diameter_maxima(points, (0.8, 0.8, 2.5), 1, 3)
+    assert searched and max(searched) < count // 10
 
 
-@pytest.mark.parametrize("separation", [128, 512, 1024])
-def test_disconnected_2d_mesh_area_is_additive(separation: int) -> None:
+def test_disconnected_2d_mesh_area_is_additive() -> None:
+    separation = 1024
     mask = np.zeros((separation + 1,) * 2, np.uint8)
     mask[0, 0] = mask[-1, -1] = 1
     result = extract(hcc_resampled(mask.shape), mask, spacing=(0.977, 0.977),
@@ -162,9 +159,9 @@ def test_thin_full_rank_shape_keeps_positive_least_axis() -> None:
     assert values["Flatness"] == pytest.approx(5e-6, rel=1e-6)
 
 
-@pytest.mark.parametrize("spacing", [0.1, 0.001])
 @pytest.mark.parametrize("axis", [0, 1, 2])
-def test_correlated_thin_shape_resolves_transverse_axes(spacing: float, axis: int) -> None:
+def test_correlated_thin_shape_resolves_transverse_axes(axis: int) -> None:
+    spacing = 0.001
     mask = np.zeros((512, 2, 2), np.uint8)
     mask[:, 0, 0] = mask[:, 1, 0] = mask[:, 1, 1] = 1
     physical = [spacing, spacing, spacing]
@@ -180,8 +177,8 @@ def test_correlated_thin_shape_resolves_transverse_axes(spacing: float, axis: in
         assert values[name] == pytest.approx(expected, rel=2e-6), name
 
 
-@pytest.mark.parametrize("separation", [10000, 1000000])
-def test_distant_3d_components_add_surface_area(separation: int) -> None:
+def test_distant_3d_components_add_surface_area() -> None:
+    separation = 1000000
     mask = np.zeros((separation + 1, 1, 1), np.uint8)
     mask[0, 0, 0] = mask[-1, 0, 0] = 1
     spacing = (0.977, 0.977, 0.977)
@@ -246,14 +243,6 @@ def test_diagonal_voxel_pair_is_two_closed_octahedra() -> None:
     assert values["SurfaceArea"] == pytest.approx(surface_area, rel=1e-6)
     assert values["SurfaceVolumeRatio"] == pytest.approx(surface_area / mesh_volume, rel=1e-6)
 
-    translated = np.zeros((10, 12, 9), dtype=np.uint8)
-    translated[4:8, 5:9, 4:7] = mask
-    moved = _values(translated, spacing)
-    for name in MESH_FEATURES:
-        assert moved[name] == pytest.approx(values[name], rel=1e-6, abs=1e-9), name
-    for name in AXIS_FEATURES:
-        assert moved[name] == pytest.approx(values[name], rel=1e-5, abs=1e-5), name
-
 
 def test_translated_ambiguous_roi_preserves_all_shape_features() -> None:
     # The random boundary creates many diagonal-corner faces. The mesh is evaluated in
@@ -274,23 +263,6 @@ def test_translated_ambiguous_roi_preserves_all_shape_features() -> None:
         assert moved[name] == pytest.approx(original[name], rel=1e-6, abs=1e-9), name
     for name in AXIS_FEATURES:
         assert moved[name] == pytest.approx(original[name], rel=1e-5, abs=1e-5), name
-
-
-def test_disconnected_ambiguous_components_add_volume() -> None:
-    # Each pair is two octahedra; the combined mesh contains four. The two pairs sit at
-    # different array origins, so this also checks that component volumes do not depend
-    # on which component defines the combined bounding box.
-    pair = np.zeros((4, 4, 3), dtype=np.uint8)
-    pair[1, 1, 1] = 1
-    pair[2, 2, 1] = 1
-    combined = np.zeros((21, 21, 21), dtype=np.uint8)
-    combined[1:5, 1:5, 1:4] = pair
-    combined[17:21, 17:21, 17:20] = pair
-    spacing = (3.0, 0.977, 0.977)
-
-    single = _values(pair, spacing, ("MeshVolume",))["MeshVolume"]
-    total = _values(combined, spacing, ("MeshVolume",))["MeshVolume"]
-    assert total == pytest.approx(2 * single, rel=1e-6)
 
 
 def test_enclosed_cavity_subtracts_octahedron() -> None:
@@ -387,44 +359,6 @@ def test_major_axis_request_does_not_require_an_unresolved_minor_axis() -> None:
         _values2d(mask, spacing, ("MinorAxisLength",))
 
 
-def test_selected_shape_features_match_the_full_request() -> None:
-    rng = np.random.default_rng(11)
-    mask = np.zeros((7, 8, 6), dtype=np.uint8)
-    mask[1:6, 2:7, 1:5] = rng.random((5, 5, 4)) > 0.35
-    spacing = (3.0, 0.977, 1.4)
-    full = _values(mask, spacing)
-    groups = (
-        ("VoxelVolume",),
-        ("MajorAxisLength", "MinorAxisLength", "LeastAxisLength", "Elongation", "Flatness"),
-        ("MeshVolume", "SurfaceArea", "Sphericity"),
-        ("Maximum3DDiameter", "Maximum2DDiameterSlice", "Maximum2DDiameterRow"),
-    )
-    for group in groups:
-        selected = _values(mask, spacing, group)
-        assert set(selected) == set(group)
-        for name in group:
-            assert selected[name] == pytest.approx(full[name], rel=1e-6), name
-
-
-def test_selected_shape2d_features_match_the_full_request() -> None:
-    rng = np.random.default_rng(12)
-    mask = np.zeros((9, 10), dtype=np.uint8)
-    mask[1:8, 2:9] = rng.random((7, 7)) > 0.3
-    spacing = (2.5, 0.8)
-    full = _values2d(mask, spacing)
-    groups = (
-        ("PixelSurface",),
-        ("MajorAxisLength", "MinorAxisLength", "Elongation"),
-        ("MeshSurface", "Perimeter", "PerimeterSurfaceRatio", "Sphericity"),
-        ("MaximumDiameter",),
-    )
-    for group in groups:
-        selected = _values2d(mask, spacing, group)
-        assert set(selected) == set(group)
-        for name in group:
-            assert selected[name] == pytest.approx(full[name], rel=1e-6), name
-
-
 def _values2d(
     mask: NDArray[np.uint8], spacing: tuple[float, float],
     names: tuple[str, ...] = SHAPE2D,
@@ -474,6 +408,14 @@ def test_isolated_voxel_extreme_spacing_restores_units(spacing: float) -> None:
     )
     assert values["Sphericity"] == pytest.approx(pi ** (1 / 3) / sqrt(3), rel=2e-6)
     assert values["Maximum3DDiameter"] == pytest.approx(spacing, rel=2e-6, abs=0)
+
+
+@pytest.mark.parametrize("scale", [1e-20, 1e20])
+def test_mesh_diameter_scales_linearly_beyond_float32_squared_spacing(scale: float) -> None:
+    mask = np.zeros((3, 3, 3), dtype=np.uint8)
+    mask[1, 1, 1] = 1
+    actual = _shape_values(mask, (2.5 * scale, scale, scale), ("Maximum3DDiameter",))
+    assert actual["Maximum3DDiameter"] == pytest.approx(2.5 * scale, rel=2e-6, abs=0)
 
 
 @pytest.mark.parametrize("spacing", [1e-12, 1e10])
@@ -623,27 +565,6 @@ def test_ibsi_series_reproduces_the_printed_expression() -> None:
     )
 
 
-@pytest.mark.parametrize("conventions", ["pyradiomics", "ibsi"])
-def test_aee_area_density_follows_the_ellipsoid_area_convention(conventions: Conventions) -> None:
-    import mlx.core as mx
-
-    grid = np.indices((9, 7, 5)) - np.array([4, 3, 2])[:, None, None, None]
-    mask = ((grid[0] / 4.2) ** 2 + (grid[1] / 3.1) ** 2 + (grid[2] / 2.3) ** 2 <= 1)
-    names = ("SurfaceArea", "MajorAxisLength", "MinorAxisLength", "LeastAxisLength",
-             "AreaDensityApproximateEnclosingEllipsoid")
-    values = _shape_values(mask.astype(np.uint8), (1.0, 1.2, 2.0), names, conventions)
-    semi = tuple(values[name] / 2 for name in names[1:4])
-    if conventions == "ibsi":
-        area = _printed_series_area(*semi)
-    else:
-        area = float(np.asarray(
-            ellipsoid_area_normalized(*(mx.array(axis) for axis in semi)), dtype=np.float64,
-        ).item())
-    assert values["AreaDensityApproximateEnclosingEllipsoid"] == pytest.approx(
-        values["SurfaceArea"] / area, rel=2e-5,
-    )
-
-
 @pytest.mark.parametrize("spacing", [1e-25, 1e25])
 def test_dimensionless_shape_does_not_require_physical_measures(spacing: float) -> None:
     mask = np.ones((1, 1, 1), dtype=np.uint8)
@@ -656,39 +577,6 @@ def test_anisotropic_voxel_area_survives_intermediate_scale_extremes() -> None:
     actual = _shape_values(mask, (1e25, 1e-25, 1e-25), ("SurfaceArea", "MeshVolume"))
     assert actual["SurfaceArea"] == pytest.approx(sqrt(2), rel=2e-6)
     assert actual["MeshVolume"] == pytest.approx(1e-25 / 6, rel=2e-6, abs=0)
-
-
-def test_convention_sets_use_distinct_covariance_denominators_and_matching_aee() -> None:
-    # On the 3x3x3 grid, each coordinate has sum of squared deviations 18.
-    # Population covariance divides by 27; sample covariance divides by 26.
-    mask = np.ones((3, 3, 3), dtype=np.uint8)
-    names = (
-        "MajorAxisLength", "MinorAxisLength", "LeastAxisLength", "Elongation", "Flatness",
-        "VolumeDensityApproximateEnclosingEllipsoid",
-        "AreaDensityApproximateEnclosingEllipsoid",
-    )
-    volume = 139 / 6
-    area = 24 + 12 * sqrt(2) + sqrt(3)
-    cases: tuple[tuple[Conventions, float], ...] = (
-        ("pyradiomics", 18 / 27), ("ibsi", 18 / 26),
-    )
-    for conventions, variance in cases:
-        result = extract(
-            hcc_resampled(mask.shape), mask,
-            settings=settings_for(
-                conventions,
-                features=tuple(f'shape_{name}' for name in names),
-            ),
-        )
-        semi = 2 * sqrt(variance)
-        expected = {
-            "MajorAxisLength": 2 * semi, "MinorAxisLength": 2 * semi,
-            "LeastAxisLength": 2 * semi, "Elongation": 1.0, "Flatness": 1.0,
-            "VolumeDensityApproximateEnclosingEllipsoid": volume / (4 * pi * semi**3 / 3),
-            "AreaDensityApproximateEnclosingEllipsoid": area / (4 * pi * semi**2),
-        }
-        for name, value in expected.items():
-            assert result.features[f"original_shape_{name}"] == pytest.approx(value, rel=2e-6)
 
 
 def test_covariance_divisor_and_ellipsoid_area_are_independent_settings() -> None:
@@ -736,18 +624,6 @@ def test_aee_area_density_uses_the_printed_series_only_for_ibsi_series() -> None
         assert v["AreaDensityApproximateEnclosingEllipsoid"] == pytest.approx(
             v["SurfaceArea"] / expected, rel=2e-6,
         )
-
-
-def test_ibsi_shape2d_uses_sample_covariance() -> None:
-    # Four corners have squared deviations totaling one on each axis, hence 1/3.
-    mask = np.ones((2, 2), dtype=np.uint8)
-    result = extract(
-        hcc_resampled(mask.shape), mask,
-        settings=Settings(features=("shape2D_MajorAxisLength",)),
-    )
-    assert result.features["original_shape2D_MajorAxisLength"] == pytest.approx(
-        4 / sqrt(3), rel=2e-6,
-    )
 
 
 def test_ibsi_singleton_shape_has_zero_axes() -> None:

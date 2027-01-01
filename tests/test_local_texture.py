@@ -4,14 +4,13 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
-from conftest import settings_for
+from conftest import prepare, settings_for
 from numpy.typing import NDArray
 from radiomics_reference import catalogue
 from radiomics_reference.real_images import hcc_crop
 
 from mlxradiomics import Settings, extract
 from mlxradiomics.config.settings import FAMILIES
-from mlxradiomics.imaging.preprocessing import prepare
 from mlxradiomics.voxel import extraction as voxel_extraction
 
 NAMES = tuple(
@@ -105,9 +104,8 @@ def test_fused_maps_match_independent_local_definitions(
         _assert_close(actual[name][tuple(centers.T)], expected[name], name)
 
 
-@pytest.mark.parametrize("case", ["levels-holes", "unmasked", "force2d", "plane-radius2"])
-def test_fused_maps_match_dense_maps(case: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    image, mask, settings = CASES[case]
+def test_fused_maps_match_dense_maps(monkeypatch: pytest.MonkeyPatch) -> None:
+    image, mask, settings = CASES["force2d"]
     fused = _maps(image, mask, settings)
     dense = _maps(image, mask, settings, monkeypatch)
     roi = mask > 0

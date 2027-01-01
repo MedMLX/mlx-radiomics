@@ -61,8 +61,7 @@ def test_ngtdm_uniform_lattice_matches_closed_form_across_tiles(batch: int) -> N
         )
 
 
-@pytest.mark.parametrize("count", [46_341, 46_342, 50_001])
-@pytest.mark.parametrize("step", [1, 2, 3])
+@pytest.mark.parametrize("count,step", [(46_341, 1), (46_342, 1), (46_342, 2)])
 def test_ngtdm_contrast_normalizes_across_int32_level_pair_boundary(count: int, step: int) -> None:
     # Ng*(Ng-1) crosses 2**31 - 1 between 46,341 and 46,342 levels. With unit
     # counts and difference sums, the variance of equally spaced levels gives

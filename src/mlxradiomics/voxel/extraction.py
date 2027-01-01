@@ -524,7 +524,6 @@ def extract_voxels(
     settings: Settings,
     dtype: mx.Dtype,
     volume: float,
-    method: str,
     sink: VoxelSink | None,
     validity: dict[str, FeatureValidity],
     ivh: IVHLattice | None,
@@ -599,9 +598,7 @@ def extract_voxels(
     if schedule.has_source_first:
         samples = np.asarray(data.image[data.sampling_mask], dtype=np.float64)
         source = prepare_first_order_source(
-            samples.reshape(1, -1),
-            np.ones((1, samples.size), dtype=np.bool_),
-            sampled=samples,
+            samples,
             integer_bounds=data.integer_source_bounds,
         )
         source_admission = source.neighborhood_admission()
@@ -759,7 +756,6 @@ def extract_voxels(
                     data.gray_levels,
                     schedule.explicit_settings,
                     morphology=morphology,
-                    histogram_method=method,
                     fixed_columns=True,
                 )
             )
@@ -793,7 +789,6 @@ def extract_voxels(
                     settings,
                     dtype,
                     len(chunk),
-                    method,
                 )
             )
         if schedule.fused_texture:

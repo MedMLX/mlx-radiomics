@@ -1,28 +1,20 @@
 """Feature-map figures must preserve ROI membership, physical geometry and scaling."""
 
-from collections.abc import Iterator
 from pathlib import Path
-from typing import cast
+from typing import Protocol, cast
 
-import matplotlib
 import numpy as np
 import pytest
-from matplotlib import pyplot as plt
 from matplotlib.axes import Axes
 from matplotlib.image import AxesImage
 from PIL import Image
 from radiomics_reference.real_images import hcc_background, hcc_patch
 
 from mlxradiomics.viz import plot_feature_maps
-from mlxradiomics.viz._backend import figure_drawing
-
-matplotlib.use("Agg")
 
 
-@pytest.fixture(autouse=True)
-def close_figures() -> Iterator[None]:
-    yield
-    plt.close("all")
+class _FigureWriter(Protocol):
+    def savefig(self, path: Path, *, dpi: int) -> None: ...
 
 
 def overlays(axes: list[Axes]) -> list[AxesImage]:
@@ -57,7 +49,7 @@ def test_masks_valid_zeros_nonfinite_and_physical_aspect_survive_export(tmp_path
     histogram = next(ax for ax in figure.axes if ax.get_ylabel() == "Voxels")
     assert histogram.get_title() == "Finite ROI · n=3"
     png = tmp_path / "masked.png"
-    figure_drawing(figure).savefig(png, dpi=100)
+    cast(_FigureWriter, figure).savefig(png, dpi=100)
     with Image.open(png) as raster:
         # Center of the valid zero must contain viridis purple, not the panel background.
         x, y = artist.axes.transData.transform((0, 0))
@@ -83,7 +75,7 @@ def test_constant_signed_and_single_slice_maps_have_defined_scales() -> None:
     )
 
 
-def test_invalid_grids_and_log_values_fail_before_creating_figures() -> None:
+def test_invalid_grids_and_log_values_are_rejected() -> None:
     values = hcc_patch((2, 3))[0] - 70
     with pytest.raises(ValueError, match="boolean array"):
         plot_feature_maps({"map": values}, mask=np.ones((2, 3), dtype=np.int32))
@@ -97,5 +89,4 @@ def test_invalid_grids_and_log_values_fail_before_creating_figures() -> None:
         plot_feature_maps({"map": values}, scale="log")
     with pytest.raises(ValueError, match="in-bounds integer"):
         plot_feature_maps({"map": values}, indices=cast(tuple[int, ...], (0.5, 1)))
-    assert plt.get_fignums() == []
 

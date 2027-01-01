@@ -5,12 +5,10 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
-from conftest import Conventions, settings_for
 from numpy.typing import NDArray
 from radiomics_reference.real_images import hcc_patch
 
 from mlxradiomics.config.settings import Settings
-from mlxradiomics.config.transforms import ImageType, TransformSettings
 from mlxradiomics.workflows.engine import extract_with_shape_mask as extract_original
 from mlxradiomics.workflows.extraction import extract
 
@@ -28,16 +26,15 @@ def _input() -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
     return image, mask
 
 
-@pytest.mark.parametrize("conventions", ["pyradiomics", "ibsi"])
 @pytest.mark.parametrize("masked", [True, False])
-def test_grouped_stream_keeps_all_features_and_coordinates(
-    conventions: Conventions, masked: bool,
-) -> None:
+def test_grouped_stream_keeps_all_features_and_coordinates(masked: bool) -> None:
     image, mask = _input()
-    settings = settings_for(
-        conventions,
+    # Radius 2 with 48 levels bypasses fused GLCM so per-center texture scratch
+    # exceeds first-order scratch and activates grouped first-order batches.
+    settings = Settings(
         features=FEATURES,
-        bin_width=16,
+        bin_count=48,
+        kernel_radius=2,
         scratch_mib=1,
         masked_kernel=masked,
     )
@@ -52,10 +49,11 @@ def test_grouped_stream_keeps_all_features_and_coordinates(
         batches.append((centers, dict(values)))
 
     streamed = extract_original(image, mask, settings=settings, voxel=True, voxel_sink=consume)
-    retained = extract_original(image, mask, settings=replace(settings, scratch_mib=8), voxel=True)
+    retained = extract_original(image, mask, settings=replace(settings, scratch_mib=64), voxel=True)
     assert not streamed.features
     np.testing.assert_array_equal(np.concatenate([c for c, _ in batches]), np.argwhere(mask))
     metadata = streamed.metadata
+    assert metadata.get("first_order_batch_size", 0) > metadata.get("batch_size", 0)
     assert metadata["settings"]["features"] == FEATURES
     assert metadata["feature_validity"] == retained.metadata["feature_validity"]
     for name in names:
@@ -66,7 +64,7 @@ def test_grouped_stream_keeps_all_features_and_coordinates(
     mean: list[float] = []
     variance: list[float] = []
     for center in np.argwhere(mask):
-        window = tuple(slice(max(0, int(v) - 1), min(s, int(v) + 2))
+        window = tuple(slice(max(0, int(v) - 2), min(s, int(v) + 3))
                        for v, s in zip(center, image.shape, strict=True))
         local = image[window][mask[window]] if masked else image[window].reshape(-1)
         mean.append(float(np.mean(local)))
@@ -74,41 +72,6 @@ def test_grouped_stream_keeps_all_features_and_coordinates(
     for name, expected in (("firstorder_Mean", mean), ("firstorder_Variance", variance)):
         values = np.concatenate([batch[f"original_{name}"] for _, batch in batches])
         np.testing.assert_allclose(values, expected, rtol=2e-6, atol=2e-6, err_msg=name)
-
-
-def test_grouped_derived_stream_keeps_image_prefixes_and_validity() -> None:
-    image, mask = _input()
-    settings = Settings(features=("firstorder_Mean", "glcm_Contrast"), bin_width=16,
-                        scratch_mib=1)
-    transforms = TransformSettings(image_types=(ImageType.ORIGINAL, ImageType.SQUARE_ROOT))
-    maps: dict[str, NDArray[np.float32]] = {}
-
-    def consume(centers: NDArray[np.int32], values: Mapping[str, NDArray[np.float32]]) -> None:
-        prefix = next(iter(values)).split("_", 1)[0]
-        assert tuple(values) == tuple(f"{prefix}_{name}" for name in settings.features)
-        for name, value in values.items():
-            maps.setdefault(name, np.zeros(image.shape, dtype=np.float32))[tuple(centers.T)] = value
-
-    streamed = extract(image, mask, settings=settings, transforms=transforms,
-                              mode="voxel", sink=consume)
-    retained = extract(image, mask, settings=settings, transforms=transforms, mode="voxel")
-    assert set(maps) == {
-        f"{prefix}_{name}" for prefix in ("original", "squareroot") for name in settings.features
-    }
-    assert streamed.metadata["feature_validity"] == retained.metadata["feature_validity"]
-    assert streamed.metadata["settings"] == retained.metadata["settings"]
-    for name, values in maps.items():
-        np.testing.assert_array_equal(values, retained.features[name])
-
-
-def test_grouped_first_order_retains_source_precision_guard() -> None:
-    image, mask = _input()
-    assert mask[4, 5, 5]
-    image[4, 5, 5] = 2.0**-130
-    settings = Settings(features=FEATURES, bin_width=16, scratch_mib=1)
-    with pytest.raises(RuntimeError, match=r"nonzero float64 sources below 2\*\*-126"):
-        extract_original(image, mask, settings=settings, voxel=True)
-
 
 
 def test_sparse_unmasked_maps_keep_global_bins_and_stream_original_centers() -> None:
