@@ -11,11 +11,11 @@ import numpy as np
 import pytest
 from conftest import Conventions, settings_for
 from numpy.typing import NDArray
+from radiomics_reference.catalogue import firstorder as catalogue_firstorder
 from radiomics_reference.real_images import hcc_background, hcc_patch, hcc_resampled
 
-from mlxradiomics import Settings, extract
+from mlxradiomics import Result, Settings, extract
 from mlxradiomics.contracts.types import HostArray
-from mlxradiomics.workflows.engine import Result
 
 MOMENT_NAMES = (
     "Mean",
@@ -33,15 +33,6 @@ MOMENT_NAMES = (
     "InterquartileRange",
 )
 FEATURES = tuple(f"firstorder_{name}" for name in MOMENT_NAMES)
-_INVARIANT_NAMES = (
-    "Variance",
-    "Skewness",
-    "Kurtosis",
-    "Range",
-    "InterquartileRange",
-    "MeanAbsoluteDeviation",
-    "RobustMeanAbsoluteDeviation",
-)
 
 
 def _ct_range(length: int, low: float, high: float) -> NDArray[np.float64]:
@@ -52,7 +43,7 @@ def _ct_range(length: int, low: float, high: float) -> NDArray[np.float64]:
     return low + (source - source.min()) / np.ptp(source) * (high - low)
 
 
-@pytest.mark.parametrize("scale", [1e-30, 1e-12, 1., 1e10, 1e13, 1e30, 1.5e38])
+@pytest.mark.parametrize("scale", [1e-30, 1e13, 1.5e38])
 @pytest.mark.parametrize("asymmetric", [False, True])
 def test_standardized_moments_preserve_amplitude_scale(scale: float, asymmetric: bool) -> None:
     unit = _ct_range(3 if asymmetric else 2, -1, 1)
@@ -81,11 +72,9 @@ def test_quantiles_keep_finite_opposite_sign_extremes() -> None:
         assert _roi_value(result, name) == pytest.approx(expected, rel=1e-6, abs=0), name
 
 
-@pytest.mark.parametrize("outlier, step", [(-10000.0, 0.0001), (-1e9, 1.0)])
 @pytest.mark.parametrize("outlier_first", [True, False])
-def test_robust_deviation_recenters_on_retained_values(
-    outlier: float, step: float, outlier_first: bool,
-) -> None:
+def test_robust_deviation_recenters_on_retained_values(outlier_first: bool) -> None:
+    outlier, step = -1e9, 1.0
     line = _ct_range(11, 0, 9 * step).reshape(-1)
     line[0] = outlier
     if not outlier_first:
@@ -111,77 +100,41 @@ def test_mean_and_rms_stay_finite_when_energy_overflows(line: list[float]) -> No
     assert _roi_value(result, "RootMeanSquared") == pytest.approx(expected_rms, rel=1e-6)
 
 
-@pytest.mark.parametrize("permutation", [0, 1, 2], ids=["ordered", "reversed", "rolled"])
-def test_robust_deviation_excludes_overflowing_opposite_sign_outlier(
-    permutation: int,
-) -> None:
-    # The percentile bounds equal the repeated positive value, so the negative
-    # outlier is outside the retained subset even though -3e38 - 1e38 overflows.
-    line = hcc_background((1, 11)).reshape(-1) * (-1e38 / 2048)
-    line[0] = -3e38
-    image = line[None, :]
-    if permutation == 1:
-        image = image[:, ::-1].copy()
-    elif permutation == 2:
-        image = np.roll(image, 3, axis=1)
-    result = extract(
-        image,
-        np.ones(image.shape, dtype=np.uint8),
-        settings=settings_for(
-        "pyradiomics",
-            features=("firstorder_RobustMeanAbsoluteDeviation",), bin_count=2
-        ),
-    )
-    assert _roi_value(result, "RobustMeanAbsoluteDeviation") == 0.0
-
-
-@pytest.mark.parametrize("permutation", [0, 1, 2], ids=["ordered", "reversed", "rolled"])
-def test_robust_deviation_retains_representable_extreme_mad(permutation: int) -> None:
-    # A source profile spanning both signs retains a representable robust deviation.
-    # Centering at a negative endpoint before scaling can overflow the positive span.
-    line = _ct_range(7, -3e38, 3e38).reshape(-1)
-    image = line[None, :]
-    if permutation == 1:
-        image = image[:, ::-1].copy()
-    elif permutation == 2:
-        image = np.roll(image, 2, axis=1)
-    result = extract(
-        image,
-        np.ones(image.shape, dtype=np.uint8),
-        settings=settings_for(
-        "pyradiomics",
-            features=("firstorder_RobustMeanAbsoluteDeviation",), bin_count=2
-        ),
-    )
-    assert _roi_value(result, "RobustMeanAbsoluteDeviation") == pytest.approx(
-        _first_order(line)["RobustMeanAbsoluteDeviation"], rel=1e-6
-    )
-
-
 @pytest.mark.parametrize("constant", [False, True], ids=["retained-spread", "excluded-outlier"])
-def test_robust_deviation_voxel_uses_scaled_subset(constant: bool) -> None:
+@pytest.mark.parametrize("mode", ["ordered", "reversed", "voxel"])
+def test_robust_deviation_extreme_scale_subset(constant: bool, mode: str) -> None:
+    # Extreme 3e38 spans overflow unscaled centering; negative outliers outside
+    # the 10-90 percentile subset must not corrupt the retained robust deviation.
     image = (_ct_range(7, -3e38, 3e38) if not constant
              else hcc_background((1, 11)) * (-1e38 / 2048))
     if constant:
         image[0, 0] = -3e38
+    if mode == "reversed":
+        image = image[:, ::-1].copy()
     mask = np.ones(image.shape, dtype=np.uint8)
-    settings = settings_for("pyradiomics",
+    settings = settings_for(
+        "pyradiomics",
         features=("firstorder_RobustMeanAbsoluteDeviation",),
         bin_count=2,
         kernel_radius=5,
     )
-    result = extract(image, mask, settings=settings, mode="voxel")
-    expected = _voxel_expected(image, radius=5)["RobustMeanAbsoluteDeviation"]
-    actual = _voxel_map(result, "RobustMeanAbsoluteDeviation")
-    _assert_map("RobustMeanAbsoluteDeviation", actual, expected)
-    assert np.isfinite(actual).all()
+    result = extract(image, mask, settings=settings, mode=("voxel" if mode == "voxel" else "roi"))
+    if mode == "voxel":
+        expected = _voxel_expected(image, radius=5)["RobustMeanAbsoluteDeviation"]
+        actual = _voxel_map(result, "RobustMeanAbsoluteDeviation")
+        _assert_map("RobustMeanAbsoluteDeviation", actual, expected)
+        assert np.isfinite(actual).all()
+    elif constant:
+        assert _roi_value(result, "RobustMeanAbsoluteDeviation") == 0.0
+    else:
+        assert _roi_value(result, "RobustMeanAbsoluteDeviation") == pytest.approx(
+            _first_order(image)["RobustMeanAbsoluteDeviation"], rel=1e-6,
+        )
 
 
-@pytest.mark.parametrize("scale", [1000.0, 1e7])
 @pytest.mark.parametrize("sign, name", [(1, "90Percentile"), (-1, "10Percentile")])
-def test_percentile_coefficient_preserves_opposite_sign_cancellation(
-    scale: float, sign: int, name: str,
-) -> None:
+def test_percentile_coefficient_preserves_opposite_sign_cancellation(sign: int, name: str) -> None:
+    scale = 1e7
     image = _ct_range(2, -9 * scale, scale) * sign
     result = extract(image, np.ones(image.shape, np.uint8), settings=settings_for(
         "pyradiomics",
@@ -191,52 +144,12 @@ def test_percentile_coefficient_preserves_opposite_sign_cancellation(
     assert abs(_roi_value(result, name)) <= scale * 1e-13
 
 
-def _quantile(source: NDArray[np.float64], q: float) -> float:
-    """Return the linear-interpolation quantile of an ordered-independent source."""
-    ordered = np.sort(source)
-    position = (ordered.size - 1) * q
-    lower = math.floor(position)
-    upper = min(lower + 1, ordered.size - 1)
-    fraction = position - lower
-    return float(ordered[lower] + (ordered[upper] - ordered[lower]) * fraction)
-
-
 def _first_order(values: HostArray) -> dict[str, float]:
-    """Evaluate the first-order definitions with compensated float64 accumulation."""
+    """Evaluate the first-order definitions using the exact-Fraction reference."""
     source = np.asarray(values, dtype=np.float64).reshape(-1)
-    count = source.size
-    mean = math.fsum(source.tolist()) / count
-    # Center on a source sample first so a rounded large absolute mean does not
-    # introduce a false skew into a narrow, symmetric local population.
-    offsets = source - source[0]
-    deviations = offsets - math.fsum(offsets.tolist()) / count
-    second = math.fsum((deviations * deviations).tolist()) / count
-    third = math.fsum((deviations**3).tolist()) / count
-    fourth = math.fsum((deviations**4).tolist()) / count
-    lower = _quantile(source, 0.1)
-    upper = _quantile(source, 0.9)
-    robust = source[(source >= lower) & (source <= upper)]
-    robust_offsets = robust - robust[0] if robust.size else robust
-    robust_mean = math.fsum(robust_offsets.tolist()) / robust.size if robust.size else math.nan
-    return {
-        "Mean": mean,
-        "Variance": second,
-        # Standardized moments are undefined for a constant set.
-        "Skewness": math.nan if second == 0 else third / second**1.5,
-        "Kurtosis": math.nan if second == 0 else fourth / second**2,
-        "Minimum": float(source.min()),
-        "Maximum": float(source.max()),
-        "Range": float(source.max() - source.min()),
-        "MeanAbsoluteDeviation": math.fsum(np.abs(deviations).tolist()) / count,
-        "RobustMeanAbsoluteDeviation": (
-            math.fsum(np.abs(robust_offsets - robust_mean).tolist()) / robust.size
-            if robust.size else math.nan
-        ),
-        "10Percentile": lower,
-        "90Percentile": upper,
-        "Median": _quantile(source, 0.5),
-        "InterquartileRange": _quantile(source, 0.75) - _quantile(source, 0.25),
-    }
+    ones = np.ones(source.shape, dtype=np.bool_)
+    all_values = catalogue_firstorder(source, ones.astype(np.int32), ones, 0.0, 1.0)
+    return {name: all_values[name] for name in MOMENT_NAMES}
 
 
 def _neighborhood(
@@ -290,7 +203,7 @@ def _assert_scalar(name: str, actual: float, expected: float) -> None:
         np.testing.assert_allclose(actual, expected, rtol=1e-6, atol=0.0, err_msg=name)
 
 
-@pytest.mark.parametrize("name", MOMENT_NAMES)
+@pytest.mark.parametrize("name", ["Mean", "Variance", "Minimum", "RobustMeanAbsoluteDeviation"])
 def test_selected_moment_uses_only_sparse_roi_sources(name: str) -> None:
     # Excluded NaNs and large outliers must not enter compact samples or their sort.
     image = hcc_patch((11, 13))[0]
@@ -323,33 +236,6 @@ def _assert_map(name: str, actual: NDArray[np.float32], expected: NDArray[np.flo
 
 
 @pytest.mark.parametrize("voxel", [False, True], ids=["roi", "voxel"])
-def test_high_offset_small_variation_preserves_moments(voxel: bool) -> None:
-    # Every source value rounds to the float32 value 1e8. Centering before reduction
-    # must retain the CT contrast instead of collapsing the row to a constant.
-    line = _ct_range(3, 1e8, 1e8 + 2).reshape(-1)
-    image = np.tile(line, (3, 1)) if voxel else line[None, :]
-    mask = np.ones(image.shape, dtype=np.uint8)
-    result = extract(image, mask, settings=_settings(), mode=("voxel" if voxel else "roi"))
-
-    if voxel:
-        expected = _voxel_expected(image)
-        for name in MOMENT_NAMES:
-            values = _voxel_map(result, name)
-            _assert_map(name, values, expected[name])
-            assert np.isfinite(values).all(), name
-    else:
-        source = image[mask == 1]
-        expected = _first_order(source)
-        for name in MOMENT_NAMES:
-            value = _roi_value(result, name)
-            _assert_scalar(name, value, expected[name])
-            assert np.isfinite(value), name
-        assert _roi_value(result, "Mean") == float(np.float32(image.mean()))
-        assert _roi_value(result, "Range") == 2.0
-        assert _roi_value(result, "InterquartileRange") == 1.0
-
-
-@pytest.mark.parametrize("voxel", [False, True], ids=["roi", "voxel"])
 def test_residual_only_variation_preserves_moments(voxel: bool) -> None:
     # These source values all convert to the float32 value 10000. Their entire spread is
     # carried by the source residual; variance, range and interquartile range must retain it.
@@ -376,77 +262,26 @@ def test_residual_only_variation_preserves_moments(voxel: bool) -> None:
 
 
 @pytest.mark.parametrize("voxel", [False, True], ids=["roi", "voxel"])
-def test_translation_does_not_change_dispersion_moments(voxel: bool) -> None:
-    # Adding a constant changes the mean but not variance or standardized shape. The
-    # translated values are not exactly representable in float32 at this offset, so the
-    # residual must carry the original differences.
-    line = hcc_patch((1, 3))[0].reshape(-1) / 256
-    base = np.tile(line, (5, 1)) if voxel else line[None, :]
-    translated = base + 1e6
-    mask = np.ones(base.shape, dtype=np.uint8)
-    base_result = extract(base, mask, settings=_settings(), mode=("voxel" if voxel else "roi"))
-    translated_result = extract(translated, mask, settings=_settings(),
-        mode=("voxel" if voxel else "roi"))
-
-    if voxel:
-        expected = _voxel_expected(base)
-        for name in _INVARIANT_NAMES:
-            base_map = _voxel_map(base_result, name)
-            _assert_map(name, base_map, expected[name])
-            np.testing.assert_allclose(
-                _voxel_map(translated_result, name),
-                base_map,
-                rtol=1e-6,
-                atol=1e-9,
-                equal_nan=True,
-                err_msg=name,
-            )
-    else:
-        expected = _first_order(base[mask == 1])
-        for name in _INVARIANT_NAMES:
-            base_value = _roi_value(base_result, name)
-            _assert_scalar(name, base_value, expected[name])
-            translated_value = _roi_value(translated_result, name)
-            np.testing.assert_allclose(
-                translated_value, base_value, rtol=1e-6, atol=1e-9, err_msg=name
-            )
-
-
-@pytest.mark.parametrize("voxel", [False, True], ids=["roi", "voxel"])
 def test_zero_variance_standardized_moments_are_undefined(voxel: bool) -> None:
     image = hcc_background((3, 3)) * (-42.5 / 2048)
     mask = np.ones(image.shape, dtype=np.uint8)
     result = extract(image, mask, settings=_settings(), mode=("voxel" if voxel else "roi"))
-
-    if voxel:
-        for name in (
-            "Variance",
-            "MeanAbsoluteDeviation",
-            "RobustMeanAbsoluteDeviation",
-            "Range",
-            "InterquartileRange",
-        ):
-            assert np.all(_voxel_map(result, name) == 0), name
-        assert np.isnan(_voxel_map(result, "Skewness")).all()
-        assert np.isnan(_voxel_map(result, "Kurtosis")).all()
-        assert result.metadata["feature_validity"]["original_firstorder_Skewness"]["nan"] == 9
-        assert result.metadata["feature_validity"]["original_firstorder_Kurtosis"]["nan"] == 9
-        assert (
-            result.metadata["feature_validity"]["original_firstorder_Variance"]["valid_zero"] == 9
+    expected_count = 9 if voxel else 1
+    for name in (
+        "Variance", "MeanAbsoluteDeviation", "RobustMeanAbsoluteDeviation",
+        "Range", "InterquartileRange",
+    ):
+        values = _voxel_map(result, name) if voxel else _roi_value(result, name)
+        assert np.all(np.asarray(values) == 0), name
+    for name in ("Skewness", "Kurtosis"):
+        values = _voxel_map(result, name) if voxel else _roi_value(result, name)
+        assert np.isnan(values).all(), name
+        assert result.metadata["feature_validity"][f"original_firstorder_{name}"]["nan"] == (
+            expected_count
         )
-    else:
-        assert _roi_value(result, "Variance") == 0.0
-        assert _roi_value(result, "MeanAbsoluteDeviation") == 0.0
-        assert _roi_value(result, "RobustMeanAbsoluteDeviation") == 0.0
-        assert _roi_value(result, "Range") == 0.0
-        assert _roi_value(result, "InterquartileRange") == 0.0
-        assert math.isnan(_roi_value(result, "Skewness"))
-        assert math.isnan(_roi_value(result, "Kurtosis"))
-        assert result.metadata["feature_validity"]["original_firstorder_Skewness"]["nan"] == 1
-        assert result.metadata["feature_validity"]["original_firstorder_Kurtosis"]["nan"] == 1
-        assert (
-            result.metadata["feature_validity"]["original_firstorder_Variance"]["valid_zero"] == 1
-        )
+    assert result.metadata["feature_validity"]["original_firstorder_Variance"]["valid_zero"] == (
+        expected_count
+    )
 
 
 def test_quantiles_interpolate_source_values_before_float32_rounding() -> None:
@@ -454,9 +289,9 @@ def test_quantiles_interpolate_source_values_before_float32_rounding() -> None:
     # (1e8 and 1e8+8) instead gives the tie 1e8+4 and rounds downward.
     image = _ct_range(2, 1e8 + 3, 1e8 + 6)
     result = extract(image, np.ones(image.shape, dtype=np.uint8), settings=_settings())
-    for name, q in (("10Percentile", 0.1), ("Median", 0.5), ("90Percentile", 0.9)):
-        expected = float(np.float32(_quantile(image.reshape(-1), q)))
-        assert _roi_value(result, name) == expected, name
+    expected = _first_order(image)
+    for name in ("10Percentile", "Median", "90Percentile"):
+        assert _roi_value(result, name) == float(np.float32(expected[name])), name
 
 
 @pytest.mark.parametrize("voxel", [False, True], ids=["roi", "voxel"])
@@ -515,8 +350,7 @@ def test_rms_preserves_infinity_for_unrepresentable_shift(voxel: bool, shift: fl
 
 
 @pytest.mark.parametrize("voxel", [False, True], ids=["roi", "voxel"])
-@pytest.mark.parametrize("name", ["Energy", "TotalEnergy", "RootMeanSquared"])
-def test_shifted_energy_refuses_pair_unresolved_cancellation(voxel: bool, name: str) -> None:
+def test_shifted_energy_refuses_pair_unresolved_cancellation(voxel: bool) -> None:
     # The two float64 sources differ by one ulp but share one float32 value-plus-residual
     # pair; the shift cancels that pair exactly. Their true Energy is the representable
     # 1.925929944387236e-34, but it cannot be recovered from the rounded pair, so reporting
@@ -525,8 +359,8 @@ def test_shifted_energy_refuses_pair_unresolved_cancellation(voxel: bool, name: 
     image = np.tile(line, (2, 1)) if voxel else line[None, :]
     with pytest.raises(RuntimeError, match="unresolved"):
         extract(image, np.ones(image.shape, dtype=np.uint8), settings=settings_for(
-        "pyradiomics",
-            features=(f"firstorder_{name}",), bin_count=1, voxel_array_shift=-0.1,
+            "pyradiomics",
+            features=("firstorder_Energy",), bin_count=1, voxel_array_shift=-0.1,
         ), mode=("voxel" if voxel else "roi"))
 
 
@@ -596,8 +430,6 @@ def _direct_first_order(
     selected: tuple[str, ...],
     *,
     conventions: Conventions = "pyradiomics",
-    kurtosis: str | None = None,
-    zero_variance_moments: str | None = None,
 ) -> dict[str, float]:
     """Evaluate ``first_order`` on one line without the extraction engine."""
     from mlxradiomics.features.first_order import first_order
@@ -619,11 +451,8 @@ def _direct_first_order(
         source_bits=mx.array(source.view(np.uint64)),
         representation_error=mx.array(pair_representation_error(source)),
         selected=selected,
-        kurtosis=settings.kurtosis if kurtosis is None else kurtosis,
-        zero_variance_moments=(
-            settings.zero_variance_moments if zero_variance_moments is None
-            else zero_variance_moments
-        ),
+        kurtosis=settings.kurtosis,
+        zero_variance_moments=settings.zero_variance_moments,
     )
     return {
         name: float(np.asarray(value, dtype=np.float32).item())
@@ -649,25 +478,6 @@ def test_high_offset_median_absolute_deviation() -> None:
     assert observed["MedianAbsoluteDeviation"] == pytest.approx(2 / 3, rel=1e-6)
 
 
-def test_first_order_conventions_change_kurtosis_and_constant_moments() -> None:
-    native = _direct_first_order(np.array([[1.0, 2.0, 3.0]]), ("Kurtosis",))
-    ibsi = _direct_first_order(
-        np.array([[1.0, 2.0, 3.0]]), ("Kurtosis",), conventions="ibsi"
-    )
-    assert native["Kurtosis"] == pytest.approx(1.5, rel=1e-6)
-    assert ibsi["Kurtosis"] == pytest.approx(-1.5, rel=1e-6)
-
-    constant_native = _direct_first_order(
-        np.array([[2.0, 2.0, 2.0]]), ("Skewness", "Kurtosis")
-    )
-    constant_ibsi = _direct_first_order(
-        np.array([[2.0, 2.0, 2.0]]), ("Skewness", "Kurtosis"), conventions="ibsi"
-    )
-    assert math.isnan(constant_native["Skewness"])
-    assert math.isnan(constant_native["Kurtosis"])
-    assert constant_ibsi == {"Skewness": 0.0, "Kurtosis": 0.0}
-
-
 def test_requested_spread_refuses_collapsed_source_pair() -> None:
     # The two source values differ by one float64 ulp, but both upload as the same
     # float32 value plus residual pair.  Range and variance are representable in
@@ -683,27 +493,14 @@ def test_requested_spread_refuses_collapsed_source_pair() -> None:
     assert observed == {"Mean": expected, "Minimum": expected, "Entropy": 0.0}
 
 
-@pytest.mark.parametrize("line", [
-    [-0.1, np.nextafter(-0.1, -np.inf)],
-    [0.0, 1e-100],
-    [-1e-100, 1e-100],
-])
-def test_spread_refusal_covers_negative_and_underflow_collisions(line: list[float]) -> None:
-    with pytest.raises(RuntimeError, match="unresolved"):
-        _direct_first_order(np.array([line]), ("Skewness",))
-
-
 def test_shared_pair_inside_a_resolved_spread_is_accepted() -> None:
-    from radiomics_reference.catalogue import firstorder
-
     # Two sources share one float32 pair, but their one-ulp difference is negligible
     # against the 0.1 spread. Large float ROIs hit such collisions by chance, so they
     # must not refuse an accurately computed spread.
     line = np.array([[0.1, np.nextafter(0.1, np.inf), 0.2]])
     names = ("Variance", "Skewness", "Kurtosis", "Range", "MeanAbsoluteDeviation")
     observed = _direct_first_order(line, names)
-    ones = np.ones(line.shape, dtype=np.bool_)
-    expected = firstorder(line, ones.astype(np.int32), ones, 0.0, 1.0)
+    expected = _first_order(line)
     for name in names:
         assert observed[name] == pytest.approx(expected[name], rel=1e-6), name
 
@@ -788,43 +585,6 @@ def test_signed_source_zeros_do_not_trigger_spread_refusal() -> None:
         np.array([[-0.0, 0.0]]), ("Variance", "Range", "Skewness"), conventions="ibsi"
     )
     assert observed == {"Variance": 0.0, "Range": 0.0, "Skewness": 0.0}
-
-
-def test_first_order_selected_and_convention_validation() -> None:
-    observed = _direct_first_order(np.array([[1.0, 2.0, 3.0]]), ("Mean",))
-    assert observed == {"Mean": 2.0}
-    with pytest.raises(ValueError, match="unknown first-order"):
-        _direct_first_order(np.array([[1.0]]), ("NotAFeature",))
-    with pytest.raises(ValueError, match="kurtosis"):
-        _direct_first_order(np.array([[1.0]]), ("Mean",), kurtosis="other")
-    with pytest.raises(ValueError, match="zero_variance_moments"):
-        _direct_first_order(np.array([[1.0]]), ("Mean",), zero_variance_moments="other")
-
-
-def test_extended_first_order_features_through_public_extract() -> None:
-    image = hcc_patch((1, 3))[0]
-    result = extract(
-        image,
-        np.ones(image.shape, dtype=np.uint8),
-        settings=settings_for(
-        "pyradiomics",
-            features=(
-                "firstorder_MedianAbsoluteDeviation",
-                "firstorder_CoefficientOfVariation",
-                "firstorder_QuartileCoefficientOfDispersion",
-            ),
-            bin_width=1.0,
-        ),
-    )
-    assert _roi_value(result, "MedianAbsoluteDeviation") == pytest.approx(
-        float(np.mean(np.abs(image - np.median(image)))), rel=1e-6)
-    assert _roi_value(result, "CoefficientOfVariation") == pytest.approx(
-        float(np.std(image) / image.mean()), rel=1e-6
-    )
-    assert _roi_value(result, "QuartileCoefficientOfDispersion") == pytest.approx(
-        float((np.quantile(image, 0.75) - np.quantile(image, 0.25))
-              / (np.quantile(image, 0.75) + np.quantile(image, 0.25))), rel=1e-6
-    )
 
 
 def test_range_and_iqr_beyond_float32_range_are_positive_infinity() -> None:

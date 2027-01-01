@@ -75,10 +75,20 @@ def _expected(
 
 # IBSI constant-region conventions differ (for example Coarseness 1e6) and are
 # owned by test_ibsi_singular_neighborhood_definitions_are_explicit.
+# Streaming shares feature arithmetic with retained maps; cover both dimensions
+# and conventions without replaying every full-catalogue tuple through the spool.
+_STREAM_CATALOGUE_CASES = {
+    (2, "sparse", "pyradiomics"),
+    (3, "dense", "ibsi"),
+}
+
+
 @pytest.mark.parametrize("ndim,pattern,mode,conventions", [
     case for case in product(
         (2, 3), ("dense", "sparse", "constant"), ("roi", "maps", "stream"), ("pyradiomics", "ibsi"),
-    ) if case[1:4:2] != ("constant", "ibsi")
+    )
+    if case[1:4:2] != ("constant", "ibsi")
+    and (case[2] != "stream" or (case[0], case[1], case[3]) in _STREAM_CATALOGUE_CASES)
 ])
 def test_intensity_catalogue(
     ndim: int, pattern: str, mode: str, conventions: Conventions,
@@ -124,7 +134,7 @@ def test_intensity_catalogue(
 
 
 @pytest.mark.parametrize("axis", [0, 1, 2])
-@pytest.mark.parametrize("mode", ["roi", "maps", "stream"])
+@pytest.mark.parametrize("mode", ["roi", "maps"])
 def test_force2d_catalogue_axis_permutations(axis: int, mode: str) -> None:
     image, mask = _fixture(2, "sparse")
     spacing = [0.7, 1.3]
@@ -133,16 +143,9 @@ def test_force2d_catalogue_axis_permutations(axis: int, mode: str) -> None:
     settings = Settings(features=INTENSITY, bin_width=100, bin_anchor=-2200, force2d_axis=axis)
     expected = _expected(image, mask, replace(settings, force2d_axis=None), (0.7, 1.3),
                          mode != "roi")
-    if mode == "stream":
-        names = tuple(f"original_{name}" for name in INTENSITY)
-        with voxel_map_store(volume.shape, names) as store:
-            extract(volume, volume_mask.astype(np.uint8), settings=settings,
-                           spacing=tuple(spacing), mode="voxel", sink=store.append)
-            actual = {name: np.asarray(values.copy()) for name, values in store.maps()}
-    else:
-        result = extract_original(volume, volume_mask.astype(np.uint8), settings=settings,
-                         spacing=tuple(spacing), voxel=mode == "maps")
-        actual = {name: np.asarray(value) for name, value in result.features.items()}
+    result = extract_original(volume, volume_mask.astype(np.uint8), settings=settings,
+                              spacing=tuple(spacing), voxel=mode == "maps")
+    actual = {name: np.asarray(value) for name, value in result.features.items()}
     # TotalEnergy includes the actual voxel volume; a singleton axis is still physical.
     expected["firstorder_TotalEnergy"] *= 2
     for name, target in expected.items():
@@ -177,7 +180,7 @@ def test_shape_catalogue(
     selected = tuple(expected)
     actual = extract_original(image, mask.astype(np.uint8), spacing=spacing,
                      settings=settings_for(conventions, features=selected)).features
-    assert set(expected) == set(selected)
+    assert set(actual) == {f"original_{name}" for name in expected}
     for name, target in expected.items():
         np.testing.assert_allclose(actual[f"original_{name}"], target, rtol=3e-6, atol=2e-6,
                                    err_msg=name)

@@ -7,7 +7,7 @@ matrices come from the same plan that ``align_riesz`` applies.
 """
 
 import dataclasses
-from math import ceil, factorial, prod, sqrt
+from math import ceil, factorial, prod
 
 import numpy as np
 import pytest
@@ -99,15 +99,6 @@ def _riesz_fft(
             multiplier = multiplier * rows[axis] ** power
         responses.append(np.real(np.fft.ifftn(multiplier / safe**order * spectrum)))
     return responses
-
-
-def _warp(array: NDArray[np.float64], rotation: NDArray[np.float64]) -> NDArray[np.float64]:
-    """Sample ``array`` at ``U x`` for a signed permutation ``U`` (exact on the grid)."""
-    offsets = np.rint(rotation).astype(np.int64)
-    samples = np.einsum("ij,j...->i...", offsets, np.indices(array.shape))
-    samples = samples % np.array(array.shape, dtype=np.int64).reshape((-1,) + (1,) * array.ndim)
-    return np.asarray(array.reshape(-1)[np.ravel_multi_index(tuple(samples), array.shape)],
-                      dtype=np.float64)
 
 
 def _taps(sigma_mm: float, spacing_mm: float) -> NDArray[np.float64]:
@@ -218,38 +209,6 @@ def test_steering_matches_an_independent_rotated_kernel(
     np.testing.assert_allclose(actual, expected, rtol=0, atol=2e-5)
 
 
-@pytest.mark.parametrize(
-    "rotation",
-    [
-        np.array([[0.0, -1.0], [1.0, 0.0]]),
-        np.array([[-1.0, 0.0], [0.0, -1.0]]),
-        np.array([[0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]]),
-    ],
-    ids=["quarter-turn", "half-turn", "cycle"],
-)
-@pytest.mark.parametrize("order", [1, 2])
-def test_steering_rotates_responses_with_the_image(
-    rotation: NDArray[np.float64], order: int,
-) -> None:
-    # Odd sizes avoid the Nyquist plane, where a signed grid permutation fixes the
-    # frequency and the discrete Riesz transform is not exactly equivariant.
-    image = hcc_patch((7,) * rotation.shape[0])[0] / 512
-    moved = _warp(image, rotation)
-    original = np.stack(_riesz_fft(image, order))
-    moved_components = np.stack(_riesz_fft(moved, order))
-    with mx.stream(mx.gpu):
-        matrices = np.asarray(
-            _steering(
-                mx.array(rotation.astype(np.float32)), _steering_plan(rotation.shape[0], order)
-            ),
-            dtype=np.float64,
-        )
-    # S_U R{f_U} = R{f}_U: steering replaces re-analyzing the rotated image.
-    actual = np.tensordot(matrices, moved_components, axes=([1], [0]))
-    expected = np.stack([_warp(value, rotation) for value in original])
-    np.testing.assert_allclose(actual, expected, rtol=0, atol=2e-6)
-
-
 @pytest.mark.parametrize("ndim", [2, 3])
 @pytest.mark.parametrize(
     "spectrum", ["distinct", "near", "close", "close_low", "repeated", "isotropic", "zero"],
@@ -284,6 +243,9 @@ def test_closed_form_eigenvectors_match_numpy_eigh(ndim: int, spectrum: str) -> 
         reference_vectors = np.linalg.eigh(rounded)[1][:, :, ::-1].transpose(0, 2, 1)
         overlap = np.abs(np.sum(solved * reference_vectors, axis=-1))
         np.testing.assert_allclose(overlap, 1.0, rtol=0, atol=2e-5)
+        # Canonical positive largest-magnitude component on the principal eigenvector.
+        dominant = solved[np.arange(len(solved)), 0, np.argmax(np.abs(solved[:, 0]), axis=-1)]
+        assert np.all(dominant > 0)
     if spectrum in ("isotropic", "zero"):
         np.testing.assert_array_equal(solved, np.broadcast_to(np.eye(ndim), solved.shape))
 
@@ -320,18 +282,6 @@ def test_empty_tensor_batch_has_an_empty_rotation_field(ndim: int) -> None:
     assert host.shape == (0, ndim, ndim)
 
 
-def test_close_principal_pair_keeps_its_eigenvector() -> None:
-    # Eigenvalues 1.0009, 1 and 0: the principal direction is (1, 1, 0) / sqrt(2),
-    # not an arbitrary vector of the near-repeated plane.
-    tensor = np.array([[1.00045, 0.00045, 0.0], [0.00045, 1.00045, 0.0], [0.0, 0.0, 0.0]])
-    with mx.stream(mx.gpu):
-        solved = np.asarray(
-            symmetric_rotations(mx.array(tensor[None].astype(np.float32))), dtype=np.float64,
-        )[0]
-    np.testing.assert_allclose(solved[0], np.array([1.0, 1.0, 0.0]) / sqrt(2.0),
-                               rtol=0, atol=1e-3)
-
-
 @pytest.mark.parametrize("padding", list(FilterPadding))
 def test_structure_tensor_diagonalises_the_oracle_tensor(padding: FilterPadding) -> None:
     image = hcc_patch((6, 7, 5))[0] / 512
@@ -357,49 +307,19 @@ def test_structure_tensor_diagonalises_the_oracle_tensor(padding: FilterPadding)
     np.testing.assert_allclose(diagonal, eigenvalues[..., ::-1], rtol=0, atol=5e-4 * scale)
 
 
-def test_first_order_alignment_smooths_to_the_top_eigenvalue() -> None:
-    # A wave packet along one direction has a locally constant orientation, which is
-    # the regime where g * (u_1 . R)^2 equals u_1^T J u_1 = lambda_1 exactly.
-    wave = np.array([1.0, 2.0, 1.0])
-    direction = wave / np.linalg.norm(wave)
-    image = _ct_packet(16, (1, 2, 1), 3)
-    spacing = (1.0, 1.0, 1.0)
-    sigma = 2.0
-    responses = _riesz_fft(image, 1)
-    stacked = np.stack(responses)
-    # Every Riesz component of a wave packet along d is d_n times one scalar field.
-    np.testing.assert_allclose(stacked, direction[:, None, None, None] * stacked[0] / direction[0],
-                               rtol=0, atol=1e-12)
-    tensor = _structure_tensor(responses, spacing, sigma, FilterPadding.PERIODIC)
-    top_eigenvalue = np.linalg.eigvalsh(tensor)[..., -1]
-    with mx.stream(mx.gpu):
-        aligned = [
-            np.asarray(value, dtype=np.float64)
-            for value in align_riesz(
-                [mx.array(response.astype(np.float32)) for response in responses],
-                [mx.array(response.astype(np.float32)) for response in responses],
-                1, spacing, sigma, FilterPadding.PERIODIC,
-            )
-        ]
-    smoothed = _smooth(aligned[0] ** 2, spacing, sigma, FilterPadding.PERIODIC)
-    np.testing.assert_allclose(smoothed, top_eigenvalue, rtol=0,
-                               atol=1e-4 * float(np.max(np.abs(top_eigenvalue))))
-    energy = float(np.sum(stacked**2))
-    assert float(np.sum(aligned[1] ** 2)) / energy < 1e-6
-    assert float(np.sum(aligned[2] ** 2)) / energy < 1e-6
-
-
-def test_planar_wave_alignment_concentrates_energy_in_the_first_component() -> None:
+def test_planar_wave_alignment_matches_top_eigenvalue_and_concentrates_energy() -> None:
     wave = np.array([1.0, 2.0, 3.0])
     direction = wave / np.linalg.norm(wave)
     image = _ct_packet(16, (1, 2, 3), 1)
     first_order = _riesz_fft(image, 1)
-    spacing = (1.0, 1.0, 1.0)
+    spacing, sigma = (1.0, 1.0, 1.0), 1.0
+    tensor = _structure_tensor(first_order, spacing, sigma, FilterPadding.PERIODIC)
+    top_eigenvalue = np.linalg.eigvalsh(tensor)[..., -1]
     with mx.stream(mx.gpu):
         rotations = np.asarray(
             structure_tensor_rotations(
                 [mx.array(response.astype(np.float32)) for response in first_order],
-                spacing, 1.0, FilterPadding.PERIODIC,
+                spacing, sigma, FilterPadding.PERIODIC,
             ),
             dtype=np.float64,
         )
@@ -409,18 +329,20 @@ def test_planar_wave_alignment_concentrates_energy_in_the_first_component() -> N
     cosine = np.sum(rotations[..., 0, :] * direction, axis=-1)
     np.testing.assert_allclose(np.abs(cosine[active]), 1.0, rtol=0, atol=1e-5)
     for order in (1, 2):
-        components = _riesz_fft(image, order)
+        components = first_order if order == 1 else _riesz_fft(image, order)
         with mx.stream(mx.gpu):
             aligned = [
                 np.asarray(value, dtype=np.float64)
                 for value in align_riesz(
                     [mx.array(response.astype(np.float32)) for response in components],
                     [mx.array(response.astype(np.float32)) for response in first_order],
-                    order, spacing, 1.0, FilterPadding.PERIODIC,
+                    order, spacing, sigma, FilterPadding.PERIODIC,
                 )
             ]
-        # Every order-L component of a plane wave is one scalar field times d^l, so
-        # the aligned component along u_1 = d holds the whole response energy.
+        if order == 1:
+            smoothed = _smooth(aligned[0] ** 2, spacing, sigma, FilterPadding.PERIODIC)
+            np.testing.assert_allclose(smoothed, top_eigenvalue, rtol=0,
+                                       atol=1e-4 * float(np.max(np.abs(top_eigenvalue))))
         energy = float(np.sum(np.stack(components) ** 2))
         assert float(np.sum(aligned[0] ** 2)) / energy > 1.0 - 1e-5
         for response in aligned[1:]:

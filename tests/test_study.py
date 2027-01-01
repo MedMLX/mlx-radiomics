@@ -40,28 +40,6 @@ def test_study_rejects_blank_output_before_building_case_paths(tmp_path: Path) -
         run_study([_case(tmp_path, "case", 0)], " ", params=MEAN)
 
 
-def test_study_runs_every_case_and_label_independently(tmp_path: Path) -> None:
-    cases = [_case(tmp_path / "inputs", "case-a", 0), _case(tmp_path / "inputs", "case-b", 20)]
-    outcomes = run_study(cases, tmp_path / "out", labels=(1, 2), params=MEAN)
-    assert [(outcome["case_id"], outcome["label"], outcome["status"]) for outcome in outcomes] == [
-        ("case-a", 1, "completed"), ("case-a", 2, "completed"),
-        ("case-b", 1, "completed"), ("case-b", 2, "completed"),
-    ]
-    values: dict[tuple[str, int], float] = {}
-    for outcome in outcomes:
-        outputs = outcome["outputs"]
-        assert outputs is not None
-        payload = json.loads(Path(outputs["features"]).read_text())
-        assert payload["details"]["label"] == outcome["label"]
-        assert Path(outputs["features"]).parent == (
-            tmp_path / "out" / outcome["case_id"] / f"label-{outcome['label']}"
-        )
-        values[(outcome["case_id"], outcome["label"])] = payload["features"][
-            "original_firstorder_Mean"
-        ]
-    assert len(set(values.values())) == len(values)
-
-
 @pytest.mark.parametrize("spatial", [False, True])
 def test_study_reads_each_source_once_and_matches_independent_label_runs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spatial: bool,
@@ -93,9 +71,15 @@ def test_study_reads_each_source_once_and_matches_independent_label_runs(
     assert reads == [
         (kind, Path(case[f"{kind}_path"])) for case in cases for kind in ("image", "mask")
     ]
-    assert [outcome["status"] for outcome in outcomes] == [
-        "failed", "completed", "completed", "failed", "completed", "completed",
+    assert [(o["case_id"], o["label"], o["status"]) for o in outcomes] == [
+        ("case-a", 5, "failed"), ("case-a", 1, "completed"), ("case-a", 2, "completed"),
+        ("case-b", 5, "failed"), ("case-b", 1, "completed"), ("case-b", 2, "completed"),
     ]
+    for failed in (outcomes[0], outcomes[3]):
+        assert failed["error_type"] == "InvalidInputError"
+        assert failed["outputs"] is None and failed["artifacts"] is None
+        assert "absent" in (failed["error_message"] or "")
+    by_key = {(o["case_id"], o["label"]): o for o in outcomes}
     for case in cases:
         for label in (1, 2):
             baseline = run(
@@ -104,20 +88,11 @@ def test_study_reads_each_source_once_and_matches_independent_label_runs(
                 params=params, label=label,
             )
             actual = tmp_path / "study" / case["case_id"] / f"label-{label}" / "features.json"
+            outputs = by_key[(case["case_id"], label)]["outputs"]
+            assert outputs is not None and Path(outputs["features"]) == actual
             assert json.loads(actual.read_text()) == json.loads(
                 Path(baseline["outputs"]["features"]).read_text(),
             )
-
-
-def test_study_records_missing_label_and_continues(tmp_path: Path) -> None:
-    case = _case(tmp_path / "inputs", "case-a", 0)
-    outcomes = run_study([case], tmp_path / "out", labels=(1, 5), params=MEAN)
-    assert [outcome["status"] for outcome in outcomes] == ["completed", "failed"]
-    assert outcomes[1]["error_type"] == "InvalidInputError"
-    assert outcomes[1]["outputs"] is None
-    assert outcomes[1]["artifacts"] is None
-    assert "absent" in (outcomes[1]["error_message"] or "")
-    assert (tmp_path / "out" / "case-a" / "label-1" / "features.json").is_file()
 
 
 def test_study_records_source_precision_failure_and_continues(tmp_path: Path) -> None:

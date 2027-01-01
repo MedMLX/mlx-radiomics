@@ -12,8 +12,6 @@ from math import inf, log2, nan
 import numpy as np
 from numpy.typing import NDArray
 
-from mlxradiomics.config.settings import Settings
-
 GLRLM_NAMES = (
     "ShortRunEmphasis", "LongRunEmphasis", "GrayLevelNonUniformity",
     "GrayLevelNonUniformityNormalized", "RunLengthNonUniformity",
@@ -230,54 +228,6 @@ def ngtdm_features(
                      else nan if total_difference == 0 and strength_numerator == 0
                      else inf if total_difference == 0
                      else strength_numerator / total_difference),
-    }
-
-
-def glcm_features(
-    bins: NDArray[np.int32], mask: NDArray[np.bool_], settings: Settings,
-) -> dict[str, float]:
-    """Average JointAverage over nonempty directions and MCC over defined directions.
-
-    Each local direction is evaluated independently. MCC requires at least two occupied
-    row and column marginal states; a rank-one matrix with those states has valid MCC 0.
-    """
-    shape = bins.shape
-    offsets = _neighbor_offsets(settings.distances, bins.ndim, settings.force2d_axis)
-    joint: list[float] = []
-    mcc: list[float] = []
-    for offset in offsets:
-        if next((value for value in offset if value), 0) < 0:
-            continue
-        if any(abs(value) >= size for value, size in zip(offset, shape, strict=True)):
-            continue
-        # Retain actual occupied levels, including gaps in the global bin numbering.
-        pairs: list[tuple[int, int]] = []
-        for index in _indexes(shape):
-            neighbor = _shift(index, offset)
-            if bool(mask[index]) and _inside(neighbor, shape) and bool(mask[neighbor]):
-                pairs.append((int(bins[index]), int(bins[neighbor])))
-        if not pairs:
-            continue
-        if settings.symmetrical_glcm:
-            pairs = pairs + [(right, left) for left, right in pairs]
-        levels = sorted({level for pair in pairs for level in pair})
-        indexes = {level: index for index, level in enumerate(levels)}
-        counts = np.zeros((len(levels), len(levels)), dtype=np.float64)
-        for left, right in pairs:
-            counts[indexes[left], indexes[right]] += 1
-        p = counts / counts.sum()
-        px, py = p.sum(axis=1), p.sum(axis=0)
-        joint.append(float(np.dot(levels, px)))
-        rows, columns = px > 0, py > 0
-        if np.count_nonzero(rows) < 2 or np.count_nonzero(columns) < 2:
-            continue
-        occupied = p[np.ix_(rows, columns)]
-        normalized = occupied / np.sqrt(px[rows, None] * py[None, columns])
-        # Singular values independently evaluate the squared-eigenvalue definition.
-        mcc.append(float(np.linalg.svd(normalized, compute_uv=False)[1]))
-    return {
-        "JointAverage": sum(joint) / len(joint) if joint else nan,
-        "MCC": sum(mcc) / len(mcc) if mcc else nan,
     }
 
 

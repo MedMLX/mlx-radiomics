@@ -4,7 +4,6 @@ from collections import Counter
 
 import numpy as np
 import pytest
-from conftest import Conventions, settings_for
 from radiomics_reference.catalogue import size_features
 from radiomics_reference.real_images import hcc_background
 
@@ -35,7 +34,7 @@ def test_occupied_size_cells_match_independent_integer_counts(family: str) -> No
     # zone sizes also exceed float32's consecutive-integer range: rounding the
     # coordinates before centering would erase their nonzero variance.
     large = 2**25
-    first = Counter({(25000, large): 2, (25001, large + 1): 1, (25001, large): 3})
+    first = Counter({(25000, large): 2, (25001, large): 3, (25001, large + 1): 1})
     second = Counter({(9, 3): 1})
     columns = large + 1
     keys = mx.array([
@@ -64,16 +63,12 @@ def test_occupied_size_cells_match_independent_integer_counts(family: str) -> No
     assert actual[variance][0].item() == pytest.approx(5 / 36, rel=2e-6)
 
 
-@pytest.mark.parametrize("conventions", ["pyradiomics", "ibsi"])
-def test_high_gray_single_zone_uses_bounded_storage_and_exact_indices(
-    conventions: Conventions,
-) -> None:
+def test_high_gray_single_zone_uses_bounded_storage_and_exact_indices() -> None:
     shape = (4, 16, 32)
     width, gray = 2048, 25001
     expected = size_features(Counter({(gray, width): 1}), "glszm")
-    settings = settings_for(
-        conventions,
-        features=tuple(f'glszm_{name}' for name in expected),
+    settings = Settings(
+        features=tuple(f"glszm_{name}" for name in expected),
         bin_width=1,
         bin_anchor=0,
     )

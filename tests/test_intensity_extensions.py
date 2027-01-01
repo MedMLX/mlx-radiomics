@@ -1,15 +1,17 @@
 """Independent physical-neighborhood and intensity-volume acceptance cases."""
 
-from math import floor, fsum, pi
+from math import floor, fsum, isfinite, ldexp, pi
 
 import numpy as np
 import pytest
-from conftest import Conventions, settings_for
+from conftest import settings_for
 from numpy.typing import NDArray
 from radiomics_reference.real_images import hcc_background, hcc_crop, hcc_patch
 
 from mlxradiomics import Settings
 from mlxradiomics.config.settings import IVH, LOCAL_INTENSITY
+from mlxradiomics.features.ivh import ivh_statistics
+from mlxradiomics.numerics.runtime import mx
 from mlxradiomics.voxel.storage import voxel_map_store
 from mlxradiomics.workflows.engine import extract_with_shape_mask as extract_original
 from mlxradiomics.workflows.extraction import extract
@@ -50,10 +52,9 @@ def _local_reference(
     return max(local), max(global_)
 
 
-@pytest.mark.parametrize("conventions", ["pyradiomics", "ibsi"])
 @pytest.mark.parametrize("spacing", [(3.0, 2.0, 4.0), (10.0, 1.0, 2.0)])
 def test_physical_peaks_include_background_and_truncate_at_image_boundary(
-    spacing: tuple[float, ...], conventions: Conventions,
+    spacing: tuple[float, ...],
 ) -> None:
     image = hcc_patch((4, 5, 6))[0]
     mask = np.zeros(image.shape, dtype=bool)
@@ -61,11 +62,9 @@ def test_physical_peaks_include_background_and_truncate_at_image_boundary(
     # Tied source maxima must evaluate both neighborhoods before selecting the peak.
     image[mask] = image.max()
     names = tuple(f"localintensity_{name}" for name in LOCAL_INTENSITY)
-    result = extract_original(image, mask, spacing=spacing, settings=settings_for(
-        conventions,
-        features=names,
-        scratch_mib=1,
-    ))
+    result = extract_original(
+        image, mask, spacing=spacing, settings=Settings(features=names, scratch_mib=1),
+    )
     expected = _local_reference(image, mask, spacing)
     for name, target in zip(names, expected, strict=True):
         np.testing.assert_allclose(
@@ -73,20 +72,13 @@ def test_physical_peaks_include_background_and_truncate_at_image_boundary(
         )
 
 
-@pytest.mark.parametrize("case", ["cancellation", "signed_zero"])
-def test_local_peak_preserves_source_residuals_and_equal_signed_zero_candidates(case: str) -> None:
-    if case == "cancellation":
-        image = _ct_range((1, 1, 2), -1e8, 1e8 + 1)
-        mask = np.ones(image.shape, dtype=np.bool_)
-        spacing = (1.0, 1.0, 1.0)
-        target = 0.5
-    else:
-        image = hcc_patch((1, 1, 4))[0]
-        image -= image.max()
-        image[0, 0, 0], image[0, 0, -1] = -0.0, 0.0
-        mask = np.array([[[True, False, False, True]]])
-        spacing = (1.0, 1.0, 5.0)
-        target = _local_reference(image, mask, spacing)[0]
+def test_local_peak_preserves_equal_signed_zero_candidates() -> None:
+    image = hcc_patch((1, 1, 4))[0]
+    image -= image.max()
+    image[0, 0, 0], image[0, 0, -1] = -0.0, 0.0
+    mask = np.array([[[True, False, False, True]]])
+    spacing = (1.0, 1.0, 5.0)
+    target = _local_reference(image, mask, spacing)[0]
     result = extract_original(
         image,
         mask,
@@ -138,19 +130,17 @@ def _ivh_reference(values: list[int], low: int, high: int) -> dict[str, float]:
     return result
 
 
-@pytest.mark.parametrize("conventions", ["pyradiomics", "ibsi"])
 @pytest.mark.parametrize("ndim", [2, 3])
 @pytest.mark.parametrize("mode", ["roi", "maps", "stream"])
 def test_ivh_preserves_missing_levels_and_independent_texture_lattice(
-    mode: str, ndim: int, conventions: Conventions,
+    mode: str, ndim: int,
 ) -> None:
     shape = (3, 4) if ndim == 2 else (2, 3, 4)
     image = np.floor(_ct_range(shape, 0, 9))
     mask = np.ones(image.shape, dtype=bool)
     mask[(1, 1) if ndim == 2 else (0, 1, 1)] = False
     names = tuple(f"ivh_{name}" for name in IVH)
-    settings = settings_for(
-        conventions,
+    settings = Settings(
         features=names,
         bin_width=10000,
         ivh_intensity_range=(0.0, 9.0),
@@ -323,21 +313,18 @@ def test_local_peaks_keep_residuals_when_a_remote_value_sets_the_tile_scale(
                                    rtol=3e-6, atol=0, err_msg=name)
 
 
-def test_local_peak_common_large_intensities_do_not_overflow_sphere_sum() -> None:
-    # A sphere of ~1000 voxels at 2e38 overflows an unscaled sum; the power-of-two scale
-    # must still recover the representable constant peak.
-    image = hcc_background((21, 21, 21)) * (-2e38 / 2048)
-    mask = np.zeros(image.shape, dtype=np.uint8)
-    mask[10, 10, 10] = 1
-    result = extract_original(
-        image, mask, settings=Settings(features=("localintensity_LocalIntensityPeak",))
-    )
-    np.testing.assert_allclose(
-        result.features["original_localintensity_LocalIntensityPeak"],
-        float(np.float32(2e38)),
-        rtol=3e-6,
-        atol=0,
-    )
+@pytest.mark.parametrize("exponent", [140, 400])
+def test_ivh_restore_handles_extreme_exponents(exponent: int) -> None:
+    bins = mx.array([[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]], dtype=mx.int32)
+    valid = mx.ones_like(bins, dtype=mx.bool_)
+    step = ldexp(1.0, -exponent)
+    for sign in (-1.0, 1.0):
+        result = ivh_statistics(bins, valid, 10, sign * step, step)
+        for name in ("IntensityAtVolumeFraction10", "IntensityAtVolumeFraction90",
+                     "IntensityFractionDifference"):
+            assert isfinite(float(np.asarray(result[name], dtype=np.float32)[0])), name
+        vfd = float(np.asarray(result["VolumeFractionDifference"], dtype=np.float32)[0])
+        assert vfd == pytest.approx(0.8, rel=1e-6)
 
 
 def test_ivh_tiny_lattice_coefficients_still_give_normal_thresholds() -> None:

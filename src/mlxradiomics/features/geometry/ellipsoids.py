@@ -423,7 +423,6 @@ class PendingMvee:
     weights_hi: mx.array
     weights_lo: mx.array
     state: mx.array
-    steps: int
     count: int
     scales: NDArray[np.float64]
 
@@ -486,8 +485,7 @@ def start_mvee_semi_axes(host: NDArray[np.float64]) -> PendingMvee:
         mx.zeros((count,), dtype=mx.float32),
         steps,
     )
-    return PendingMvee(points_hi, points_lo, weights_hi, weights_lo, state, steps, count,
-                       scales)
+    return PendingMvee(points_hi, points_lo, weights_hi, weights_lo, state, count, scales)
 
 
 def finish_mvee_semi_axes(pending: PendingMvee) -> tuple[mx.array, mx.array, mx.array]:

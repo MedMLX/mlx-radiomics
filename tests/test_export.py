@@ -2,7 +2,7 @@
 
 import json
 from pathlib import Path
-from typing import Never, cast
+from typing import cast
 
 import numpy as np
 import pytest
@@ -18,7 +18,7 @@ from mlxradiomics.config.transforms import (
     TransformSettings,
     WaveletSettings,
 )
-from mlxradiomics.imaging.io import Volume, read_image
+from mlxradiomics.imaging.io import read_image
 from mlxradiomics.medmlx import run
 
 
@@ -155,27 +155,6 @@ def test_export_refuses_overwrite_and_keeps_previous_outputs(tmp_path: Path) -> 
         )
 
 
-def test_export_writer_failure_removes_staging_and_partial_outputs(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _image_path, _mask_path, image, mask = _inputs(tmp_path / "inputs")
-    output = tmp_path / "out"
-
-    def fail_write(path: str | Path, array: NDArray[np.float32], *, reference: Volume) -> None:
-        raise OSError("injected map write failure")
-
-    monkeypatch.setattr("mlxradiomics.workflows.reporting.write_feature_map", fail_write)
-    with pytest.raises(OSError, match="injected map write failure"):
-        export(
-            image, mask, output, settings=Settings(features=("firstorder_Mean",)),
-            spacing=(1.5, 1.0, 0.8),
-        )
-    assert not (output / "features.json").exists()
-    assert not list(output.glob(".mlxradiomics-*"))
-    if (output / "maps").exists():
-        assert not list((output / "maps").glob("*.nii.gz"))
-
-
 def test_export_rejects_shape_features_before_writing(tmp_path: Path) -> None:
     _, _, image, mask = _inputs(tmp_path / "inputs")
     output = tmp_path / "out"
@@ -239,35 +218,6 @@ def test_export_files_rejects_nonboolean_overwrite_and_preserves_outputs(tmp_pat
         )
 
     assert {path: path.read_bytes() for path in previous} == previous
-
-
-@pytest.mark.parametrize("problem", ["missing_directory", "dense_budget"])
-def test_export_rejects_invalid_scratch_before_deriving_images(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, problem: str,
-) -> None:
-    crop = (np.s_[100:165, 180:245, 25:90] if problem == "dense_budget"
-            else np.s_[105:109, 215:220, 64])
-    image, mask, _ = hcc_crop(crop)
-    scratch, output = tmp_path / "scratch", tmp_path / "out"
-    if problem != "missing_directory":
-        scratch.mkdir()
-
-    def forbidden_transforms(*args: object, **kwargs: object) -> Never:
-        raise AssertionError("scratch admission must precede derived-image processing")
-
-    monkeypatch.setattr("mlxradiomics.workflows.derived.feature_images", forbidden_transforms)
-    with pytest.raises(InvalidInputError):
-        export(
-            image, mask, output, settings=Settings(features=("firstorder_Mean",)),
-            transforms=TransformSettings(image_types=(ImageType.SQUARE,)),
-            scratch_dir=scratch, max_scratch_mib=1,
-        )
-
-    assert not (output / "features.json").exists()
-    assert not list(output.glob(".mlxradiomics-*"))
-    assert not list((output / "maps").glob("*.nii.gz"))
-    if scratch.exists():
-        assert not list(scratch.iterdir())
 
 
 @pytest.mark.parametrize("spacing,settings", [

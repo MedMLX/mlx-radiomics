@@ -61,9 +61,9 @@ def compact_cells(pending: list[PendingCells | None]) -> list[tuple[mx.array, mx
     return output
 
 
-def coalesce(keys: mx.array, weights: mx.array | None = None) -> tuple[mx.array, mx.array]:
+def coalesce(keys: mx.array) -> tuple[mx.array, mx.array]:
     """Sort and sum integer cells without truncating unique keys or transferring data."""
-    return compact_cells([pending_cells(keys, weights)])[0]
+    return compact_cells([pending_cells(keys)])[0]
 
 
 def _pad_rows(rows: list[tuple[mx.array, mx.array]]) -> tuple[mx.array, mx.array]:

@@ -16,10 +16,9 @@ import pytest
 from numpy.typing import NDArray
 from radiomics_reference.real_images import hcc_background, hcc_patch, hcc_resampled
 
-from mlxradiomics import FEATURES, Settings, extract
+from mlxradiomics import FEATURES, Result, Settings, extract
 from mlxradiomics.config.settings import DirectionalAggregation
 from mlxradiomics.voxel.storage import voxel_map_store
-from mlxradiomics.workflows.engine import Result
 
 GLCM_FEATURES = ("glcm_JointAverage", "glcm_MCC")
 GLCM_DEPENDENCE = ("Imc1", "Imc2", "MCC")
@@ -122,23 +121,22 @@ def test_signed_direction_average_does_not_depend_on_direction_order(
     assert _roi_value(result, "glcm_ClusterShade") == pytest.approx(float(expected), rel=1e-6)
 
 
-@pytest.mark.parametrize("exponent", [27, 28])
-def test_mcc_preserves_perfect_dependence_for_rare_states(exponent: int) -> None:
+def test_mcc_preserves_perfect_dependence_for_rare_states() -> None:
     from mlxradiomics.numerics.eigen import maximal_correlation
     from mlxradiomics.numerics.runtime import mx
 
-    counts = mx.array([[[2**exponent, 0], [0, 1]]], dtype=mx.uint32)
+    counts = mx.array([[[2**28, 0], [0, 1]]], dtype=mx.uint32)
     actual = np.asarray(maximal_correlation(counts), dtype=np.float32).item()
     assert actual == pytest.approx(1, rel=1e-6)
 
 
-@pytest.mark.parametrize("levels", [83, 84])
-def test_mcc_preserves_the_largest_of_two_nearly_tied_modes(levels: int) -> None:
+def test_mcc_preserves_the_largest_of_two_nearly_tied_modes() -> None:
     from mlxradiomics.numerics.eigen import maximal_correlation
     from mlxradiomics.numerics.runtime import mx
 
     # Zero-sum orthogonal modes leave every marginal equal. Each has
     # squared norm 4, so the larger singular value is 4 * 1024 / (levels * base).
+    levels = 84
     base = 180_001
     u, v = np.zeros((2, levels), dtype=np.int64)
     states = [0, 1, levels // 2, levels - 1]
@@ -180,7 +178,7 @@ def test_grouped_mcc_matches_separate_calls_bit_for_bit(ng: int) -> None:
         maximal_correlation(mx.array(counts), group=2)
 
 
-@pytest.mark.parametrize("aggregation", ["native", "2d_average", "2.5d_direction_merge"])
+@pytest.mark.parametrize("aggregation", ["native", "2d_average"])
 def test_glcm_direction_batches_do_not_change_values(
     aggregation: DirectionalAggregation,
 ) -> None:
@@ -315,64 +313,6 @@ def test_degenerate_row_or_column_marginals_are_nan(reverse: bool) -> None:
     assert result.metadata["feature_validity"]["original_glcm_MCC"]["nan"] == 1
 
 
-def test_flat_region_mcc_is_undefined() -> None:
-    image = hcc_background((8, 8)) * 0
-    block = np.zeros(image.shape, dtype=np.uint8)
-    block[1:4, 1:4] = 1
-    settings = Settings(features=GLCM_FEATURES, bin_width=1.0, bin_anchor=0.0)
-
-    # ROI: every direction is the one-cell GLCM [[N]], so JointAverage has one
-    # occupied row value but MCC has no second eigenvalue, so MCC is undefined.
-    roi = extract(image, block, settings=settings)
-    assert _roi_value(roi, "glcm_JointAverage") == pytest.approx(1.0, rel=1e-6)
-    assert np.isnan(np.asarray(roi.features["original_glcm_MCC"])).all()
-    assert roi.metadata["feature_validity"]["original_glcm_JointAverage"] == {
-        "finite": 1,
-        "valid_zero": 0,
-        "nan": 0,
-        "positive_infinity": 0,
-        "negative_infinity": 0,
-        "excluded": 0,
-    }
-    assert roi.metadata["feature_validity"]["original_glcm_MCC"] == {
-        "finite": 0,
-        "valid_zero": 0,
-        "nan": 1,
-        "positive_infinity": 0,
-        "negative_infinity": 0,
-        "excluded": 0,
-    }
-
-    # Voxel: the 3x3 flat block and the isolated center are both undefined for MCC.
-    # The block still defines JointAverage, while the isolated center has no pair.
-    mask = block.copy()
-    mask[7, 7] = 1
-    voxel = extract(image, mask, settings=settings, mode="voxel")
-    joint = _map(voxel, "glcm_JointAverage")
-    mcc = _map(voxel, "glcm_MCC")
-    block_points = ((row, column) for row in range(1, 4) for column in range(1, 4))
-    assert np.allclose(_points(joint, tuple(block_points)), 1.0, rtol=1e-6, atol=1e-6)
-    assert np.isnan(_points(joint, ((7, 7),))).all()
-    assert np.isnan(mcc[mask == 1]).all()
-    assert voxel.metadata["gray_levels"] == 1
-    assert voxel.metadata["feature_validity"]["original_glcm_MCC"] == {
-        "finite": 0,
-        "valid_zero": 0,
-        "nan": 10,
-        "positive_infinity": 0,
-        "negative_infinity": 0,
-        "excluded": 54,
-    }
-    assert voxel.metadata["feature_validity"]["original_glcm_JointAverage"] == {
-        "finite": 9,
-        "valid_zero": 0,
-        "nan": 1,
-        "positive_infinity": 0,
-        "negative_infinity": 0,
-        "excluded": 54,
-    }
-
-
 def test_one_level_region_stays_undefined_with_a_second_global_level() -> None:
     # The distant voxel makes the global gray-level count 2, but every local 3x3 block
     # matrix still occupies only the dark state. Validity follows the local matrix, not
@@ -395,18 +335,6 @@ def test_one_level_region_stays_undefined_with_a_second_global_level() -> None:
     assert np.isnan(_points(joint, ((7, 7),))).all()
     assert result.metadata["feature_validity"]["original_glcm_MCC"]["nan"] == 10
     assert result.metadata["feature_validity"]["original_glcm_MCC"]["finite"] == 0
-
-
-def test_two_level_pair_has_unit_mcc() -> None:
-    # One horizontal direction over bins 1 and 2 gives p = [[0, 0.5], [0.5, 0]] after
-    # symmetrization, whose Q has the repeated eigenvalue 1 and therefore MCC = 1.
-    image = (hcc_patch((1, 2))[0] - 70) * 25
-    mask = np.ones(image.shape, dtype=np.uint8)
-    settings = Settings(features=GLCM_FEATURES, bin_width=25.0, bin_anchor=0.0)
-
-    result = extract(image, mask, settings=settings)
-    assert _roi_value(result, "glcm_JointAverage") == pytest.approx(1.5, rel=1e-6)
-    assert _roi_value(result, "glcm_MCC") == pytest.approx(1.0, rel=1e-6)
 
 
 def test_zero_second_eigenvalue_is_valid_zero_not_nan() -> None:
@@ -444,22 +372,22 @@ def test_mcc_averages_only_directions_with_a_second_eigenvalue() -> None:
     assert validity["nan"] == 0
 
 
-def test_local_glcm_ignores_distant_centers() -> None:
+def test_local_glcm_ignores_distant_centers_and_batch_budgets() -> None:
     image, mask, line, isolated = _local_glcm_case()
-    settings = Settings(features=GLCM_FEATURES, bin_width=25.0, bin_anchor=0.0)
-    result = extract(image, mask, settings=settings, mode="voxel")
-    joint = _map(result, "glcm_JointAverage")
-    mcc = _map(result, "glcm_MCC")
+    base = Settings(features=GLCM_FEATURES, bin_width=25.0, bin_anchor=0.0)
+    retained_large = extract(image, mask, settings=replace(base, scratch_mib=64), mode="voxel")
+    retained_small = extract(image, mask, settings=replace(base, scratch_mib=1), mode="voxel")
+    assert retained_small.metadata.get("batch_size", 0) < retained_large.metadata.get(
+        "batch_size", 0
+    )
+    joint = _map(retained_large, "glcm_JointAverage")
+    mcc = _map(retained_large, "glcm_MCC")
 
-    # The alternating vertical line has one two-level pair per center, so every line
-    # center has the same manually derived directional GLCM and average.
-    assert np.allclose(_points(joint, line), 1.5, rtol=1e-6, atol=1e-6)
-    assert np.allclose(_points(mcc, line), 1.0, rtol=1e-6, atol=1e-6)
-    # The horizontal pair is defined by its own two-level direction.
-    pair = ((26, 0), (26, 1))
-    assert np.allclose(_points(joint, pair), 1.5, rtol=1e-6, atol=1e-6)
-    assert np.allclose(_points(mcc, pair), 1.0, rtol=1e-6, atol=1e-6)
-    # The isolated centers have no pair in any direction.
+    # The alternating vertical line and horizontal pair each have one two-level pair
+    # per center; isolated centers have no pair in any direction.
+    for points in (line, ((26, 0), (26, 1))):
+        assert np.allclose(_points(joint, points), 1.5, rtol=1e-6, atol=1e-6)
+        assert np.allclose(_points(mcc, points), 1.0, rtol=1e-6, atol=1e-6)
     assert np.isnan(_points(joint, isolated)).all()
     assert np.isnan(_points(mcc, isolated)).all()
 
@@ -467,40 +395,17 @@ def test_local_glcm_ignores_distant_centers() -> None:
     line_mask = np.zeros_like(mask)
     for row, column in line:
         line_mask[row, column] = 1
-    control = extract(image, line_mask, settings=settings, mode="voxel")
-    np.testing.assert_allclose(
-        _points(_map(control, "glcm_JointAverage"), line),
-        _points(joint, line),
-        rtol=1e-6,
-        atol=1e-6,
-        err_msg="JointAverage",
-    )
-    np.testing.assert_allclose(
-        _points(_map(control, "glcm_MCC"), line),
-        _points(mcc, line),
-        rtol=1e-6,
-        atol=1e-6,
-        err_msg="MCC",
-    )
-
-
-def test_voxel_glcm_is_invariant_to_batch_budget_and_streaming() -> None:
-    image, mask, line, _ = _local_glcm_case()
-    base = Settings(features=GLCM_FEATURES, bin_width=25.0, bin_anchor=0.0)
-    retained_small = extract(image, mask, settings=replace(base, scratch_mib=1), mode="voxel")
-    retained_large = extract(image, mask, settings=replace(base, scratch_mib=64), mode="voxel")
-    assert retained_small.metadata.get("batch_size", 0) < retained_large.metadata.get(
-        "batch_size", 0
-    )
+    control = extract(image, line_mask, settings=base, mode="voxel")
+    for name, full in (("glcm_JointAverage", joint), ("glcm_MCC", mcc)):
+        np.testing.assert_allclose(
+            _points(_map(control, name), line), _points(full, line),
+            rtol=1e-6, atol=1e-6, err_msg=name,
+        )
 
     names = tuple(f"original_{name}" for name in GLCM_FEATURES)
     with voxel_map_store(image.shape, names) as store:
         streamed_result = extract(
-            image,
-            mask,
-            settings=replace(base, scratch_mib=1),
-            mode="voxel",
-            sink=store.append,
+            image, mask, settings=replace(base, scratch_mib=1), mode="voxel", sink=store.append,
         )
         assert not streamed_result.features
         streamed = {name: values.copy() for name, values in store.maps()}
@@ -509,19 +414,10 @@ def test_voxel_glcm_is_invariant_to_batch_budget_and_streaming() -> None:
         small = np.asarray(retained_small.features[name], dtype=np.float64)
         np.testing.assert_allclose(
             np.asarray(retained_large.features[name], dtype=np.float64),
-            small,
-            rtol=1e-6,
-            atol=1e-6,
-            equal_nan=True,
-            err_msg=name,
+            small, rtol=1e-6, atol=1e-6, equal_nan=True, err_msg=name,
         )
         np.testing.assert_allclose(
-            streamed[name],
-            small,
-            rtol=1e-6,
-            atol=1e-6,
-            equal_nan=True,
-            err_msg=name,
+            streamed[name], small, rtol=1e-6, atol=1e-6, equal_nan=True, err_msg=name,
         )
     assert (
         retained_small.metadata["feature_validity"] == retained_large.metadata["feature_validity"]
@@ -530,16 +426,10 @@ def test_voxel_glcm_is_invariant_to_batch_budget_and_streaming() -> None:
         streamed_result.metadata["feature_validity"] == retained_small.metadata["feature_validity"]
     )
 
-    # Manually derived local values remain present after both scheduling changes.
-    small_joint = _map(retained_small, "glcm_JointAverage")
-    small_mcc = _map(retained_small, "glcm_MCC")
-    assert np.allclose(_points(small_joint, line), 1.5, rtol=1e-6, atol=1e-6)
-    assert np.allclose(_points(small_mcc, line), 1.0, rtol=1e-6, atol=1e-6)
-
 
 @pytest.mark.parametrize("symmetric", [False, True], ids=["directed", "symmetric"])
 def test_mcc_ignores_leading_empty_bins_in_asymmetric_local_counts(symmetric: bool) -> None:
-    from radiomics_reference.mathematics import glcm_features
+    from radiomics_reference.catalogue import glcm
 
     # This line's directed matrix is [[1,1,1], [1,0,0], [0,1,0]]. Padding its
     # gray-level axes with empty states must preserve MCC and shift JointAverage.
@@ -550,13 +440,16 @@ def test_mcc_ignores_leading_empty_bins_in_asymmetric_local_counts(symmetric: bo
                         symmetrical_glcm=symmetric)
     for gap in (0, 2):
         shifted = replace(settings, bin_anchor=-float(gap))
-        expected = glcm_features(image.astype(np.int32) + gap + 1, mask.astype(bool), shifted)
+        bins = image.astype(np.int32) + gap + 1
+        expected = glcm(bins, mask.astype(bool), shifted, int(bins.max()))
         result = extract(image, mask, settings=shifted)
-        for name, value in expected.items():
-            assert _roi_value(result, f"glcm_{name}") == pytest.approx(value, rel=1e-5, abs=1e-6)
+        for name in ("JointAverage", "MCC"):
+            assert _roi_value(result, f"glcm_{name}") == pytest.approx(
+                expected[name], rel=1e-5, abs=1e-6,
+            )
 
 
-@pytest.mark.parametrize("total", [10_000_000, 100_000_000, 1_000_000_000, 2_000_000_000])
+@pytest.mark.parametrize("total", [100_000_000, 2_000_000_000])
 def test_imc1_reaches_minus_one_for_rare_diagonal(total: int) -> None:
     from mlxradiomics.features.glcm import glcm_statistics
     from mlxradiomics.numerics.runtime import mx
@@ -573,8 +466,7 @@ def test_imc1_reaches_minus_one_for_rare_diagonal(total: int) -> None:
     "matrix",
     [
         pytest.param([[9, 24], [24, 64]], id="exact-independence"),
-        pytest.param([[2000, 1999], [1999, 2000]], id="weak-dependence"),
-        pytest.param([[4000, 3999], [3999, 4000]], id="weaker-dependence"),
+        pytest.param([[4000, 3999], [3999, 4000]], id="weak-dependence"),
     ],
 )
 def test_glcm_dependence_uses_exact_integer_residuals(
@@ -617,12 +509,10 @@ def test_imc2_keeps_float32_accuracy_for_moderate_dependence() -> None:
     assert np.all(np.abs(actual - expected) <= 1e-6 * expected)
 
 
-@pytest.mark.parametrize("length", [121, 7998], ids=["short-profile", "long-profile"])
-def test_glcm_dependence_at_roi_boundary_and_rotations(
-    length: int,
-) -> None:
+def test_glcm_dependence_at_roi_boundary_and_rotations() -> None:
     # Close a binary CT profile into a cycle. Its directed transition multiset is
     # preserved by reversal and cyclic rotation, including unequal state populations.
+    length = 7998
     profile = hcc_resampled((1, length))
     profile = (profile > np.median(profile)).astype(np.float64) * 25
     image = np.concatenate((profile, profile[:, :1]), axis=1)

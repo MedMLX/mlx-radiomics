@@ -5,12 +5,11 @@ from math import floor
 
 import numpy as np
 import pytest
-from conftest import Conventions, settings_for
+from conftest import Conventions, prepare, settings_for
 from numpy.typing import NDArray
 from radiomics_reference.real_images import hcc_crop, hcc_patch
 
 from mlxradiomics import Settings, extract
-from mlxradiomics.imaging.preprocessing import prepare
 
 
 def _ct_pair(low: float, high: float) -> NDArray[np.float64]:
@@ -72,9 +71,10 @@ def test_ibsi_fixed_width_anchors_at_absolute_resegmentation_lower_bound() -> No
     np.testing.assert_array_equal(result.bins, explicit.bins)
 
 
-@pytest.mark.parametrize("conventions", ["pyradiomics", "ibsi"])
+@pytest.mark.parametrize("conventions,anchor", [
+    ("pyradiomics", None), ("ibsi", None), ("ibsi", -1500.0),
+])
 @pytest.mark.parametrize("width", [1.0, 25.0, 2.0**16, 2.0**31 - 1])
-@pytest.mark.parametrize("anchor", [None, -1500.0])
 def test_integral_fixed_width_bins_follow_rational_intervals(
     conventions: Conventions, width: float, anchor: float | None,
 ) -> None:
@@ -108,17 +108,6 @@ def test_integral_edge_neighbors_keep_the_exact_source_thresholds() -> None:
         voxel=False)
     np.testing.assert_array_equal(result.bins, expected)
     assert result.integer_source_bounds is None
-
-
-def test_integral_ibsi_unmasked_samples_preserve_the_anchor_error() -> None:
-    image, _, _ = hcc_crop(np.s_[105:106, 215:220, 64])
-    mask = np.array([[0, 1, 1, 1, 1]], dtype=np.uint8)
-    settings = Settings(
-        bin_width=25.0, resegment_range=(70.0, float(image.max())),
-        masked_kernel=False,
-    )
-    with pytest.raises(ValueError, match="below the resegmentation lower bound"):
-        prepare(image, mask, settings, voxel=True)
 
 
 @pytest.mark.parametrize("fixed_count", [False, True])

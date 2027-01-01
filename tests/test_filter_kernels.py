@@ -18,14 +18,15 @@ from mlxradiomics.filters import mean_response
 from mlxradiomics.numerics.runtime import mx
 
 
-def test_slabbed_convolution_preserves_halos_and_partial_last_slab() -> None:
+def test_slabbed_convolution_preserves_halos_and_partial_last_slab(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     image = mx.array(np.arange(7 * 5 * 6, dtype=np.float32).reshape(7, 5, 6))
     kernel = np.arange(45, dtype=np.float64).reshape(5, 3, 3) - 12
     window = (slice(1, 6), slice(0, 4), slice(1, 6))
-    result = filters.convolve_nd(
-        image, kernel, FilterPadding.MIRROR, 0.0, window=window, slab_voxels=40,
-    )
-    full = filters.convolve_nd(image, kernel, FilterPadding.MIRROR, 0.0, slab_voxels=None)
+    full = filters.convolve_nd(image, kernel, FilterPadding.MIRROR, 0.0)
+    monkeypatch.setattr(filters, "_SLAB_VOXELS", 40)
+    result = filters.convolve_nd(image, kernel, FilterPadding.MIRROR, 0.0, window=window)
     np.testing.assert_array_equal(
         np.asarray(result, dtype=np.float32), np.asarray(full, dtype=np.float32)[window],
     )

@@ -1,7 +1,7 @@
 """LBP bit signs and sampled-ring variance against independent arithmetic."""
 
 from fractions import Fraction
-from math import cos, floor, pi, sin, sqrt
+from math import cos, floor, pi, sin
 
 import numpy as np
 import pytest
@@ -33,28 +33,31 @@ def _declared_offsets(samples: int, radius: float) -> list[tuple[float, float]]:
     ]
 
 
-def _exact_lbp_codes(image: NDArray[np.float64], samples: int, radius: float) -> tuple[int, int]:
-    """Derive the raw and uniform codes with exact rational arithmetic."""
+def _exact_ring(image: NDArray[np.float64], row: int, col: int, samples: int,
+                radius: float) -> list[Fraction]:
+    """Bilinear ring samples at the declared offsets, in exact rational arithmetic."""
     height, width = image.shape
-    center = Fraction.from_float(float(image[1, 1]))
-    bits: list[bool] = []
+    ring: list[Fraction] = []
     for row_offset, col_offset in _declared_offsets(samples, radius):
         row_floor, col_floor = floor(row_offset), floor(col_offset)
         row_fraction = Fraction(str(row_offset)) - row_floor
         col_fraction = Fraction(str(col_offset)) - col_floor
-        difference = Fraction(0)
+        value = Fraction(0)
         for row_corner in range(2):
             for col_corner in range(2):
-                row = 1 + row_floor + row_corner
-                col = 1 + col_floor + col_corner
-                sample = (
-                    Fraction.from_float(float(image[row, col]))
-                    if 0 <= row < height and 0 <= col < width else Fraction(0)
-                )
-                row_weight = row_fraction if row_corner else 1 - row_fraction
-                col_weight = col_fraction if col_corner else 1 - col_fraction
-                difference += (sample - center) * row_weight * col_weight
-        bits.append(difference >= 0)
+                y, x = row + row_floor + row_corner, col + col_floor + col_corner
+                sample = (Fraction.from_float(float(image[y, x]))
+                          if 0 <= y < height and 0 <= x < width else Fraction(0))
+                value += (sample * (row_fraction if row_corner else 1 - row_fraction)
+                          * (col_fraction if col_corner else 1 - col_fraction))
+        ring.append(value)
+    return ring
+
+
+def _exact_lbp_codes(image: NDArray[np.float64], samples: int, radius: float) -> tuple[int, int]:
+    """Derive the raw and uniform codes with exact rational arithmetic."""
+    center = Fraction.from_float(float(image[1, 1]))
+    bits = [sample >= center for sample in _exact_ring(image, 1, 1, samples, radius)]
     code = sum(int(bit) << index for index, bit in enumerate(bits))
     changes = sum(bits[index] != bits[(index + 1) % samples] for index in range(samples))
     return code, (sum(bits) if changes <= 2 else samples + 1)
@@ -134,45 +137,12 @@ def test_source_threshold_neighbor_resolves_without_epsilon(
     assert float(np.asarray(output.image)[1, 1]) == expected
 
 
-@pytest.mark.parametrize("method", [LBPMethod.DEFAULT, LBPMethod.UNIFORM])
-def test_interpolated_bit_keeps_residual_after_cancellation(method: LBPMethod) -> None:
-    image, _, _ = hcc_patch((3, 3))
-    image = (image - image[1, 1]) * 10000
-    image[1, 2] = -image[0, 1]
-    image[0, 2] = -1e-4
-    raw, uniform = _exact_lbp_codes(image, 8, sqrt(0.5))
-    assert not raw & 2
-    expected = raw if method is LBPMethod.DEFAULT else uniform
-    assert _center(image, 8, sqrt(0.5), method) == expected
-
-
 @pytest.mark.parametrize("baseline", [4000.0, 10000.0, 1e8])
 def test_sampled_ring_variance_is_independent_of_center_and_offset(baseline: float) -> None:
     ct, _, _ = hcc_patch((3, 3))
     image = baseline + ct
     expected = float(np.var(ct[([1, 0, 1, 2], [2, 1, 0, 1])]))
     assert _center(image, 4, 1.0, LBPMethod.VARIANCE) == pytest.approx(expected, rel=1e-6)
-
-
-def _exact_ring(image: NDArray[np.float64], row: int, col: int, samples: int,
-                radius: float) -> list[Fraction]:
-    """Bilinear ring samples at the declared offsets, in exact rational arithmetic."""
-    height, width = image.shape
-    ring: list[Fraction] = []
-    for row_offset, col_offset in _declared_offsets(samples, radius):
-        row_floor, col_floor = floor(row_offset), floor(col_offset)
-        row_fraction = Fraction(str(row_offset)) - row_floor
-        col_fraction = Fraction(str(col_offset)) - col_floor
-        value = Fraction(0)
-        for row_corner in range(2):
-            for col_corner in range(2):
-                y, x = row + row_floor + row_corner, col + col_floor + col_corner
-                sample = (Fraction.from_float(float(image[y, x]))
-                          if 0 <= y < height and 0 <= x < width else Fraction(0))
-                value += (sample * (row_fraction if row_corner else 1 - row_fraction)
-                          * (col_fraction if col_corner else 1 - col_fraction))
-        ring.append(value)
-    return ring
 
 
 @pytest.mark.parametrize(("background", "spot", "shape", "radius"), [

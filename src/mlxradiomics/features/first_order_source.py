@@ -1,8 +1,7 @@
 """Host representations and admission proofs for ROI and neighborhood first order.
 
-This module classifies already validated float64 samples; it never computes a
-feature. Invalid grid positions remain present and hold zero so the GPU reduction
-width, sample order and reduction tree match the padded ROI layout.
+This module classifies already validated, compacted float64 samples; it never
+computes a feature.
 """
 
 from dataclasses import dataclass
@@ -60,34 +59,27 @@ class FirstOrderAdmission:
 
 @dataclass(frozen=True)
 class FirstOrderSource(FirstOrderAdmission):
-    """One padded source row and its admission, without compacting reduction order."""
+    """One compacted source row and its admission."""
 
     high: NDArray[np.float32]
     low: NDArray[np.float32]
     representation_error: NDArray[np.float32]
     source_bits: NDArray[np.uint64]
-    row_width: int
-    count: int
 
 
 def prepare_first_order_source(
-    image: NDArray[np.float64],
-    valid: NDArray[np.bool_],
+    samples: NDArray[np.float64],
     *,
-    sampled: NDArray[np.float64] | None = None,
     integer_bounds: tuple[int, int] | None = None,
 ) -> FirstOrderSource:
-    """Prepare sampled source parts once while preserving the padded grid layout.
+    """Prepare compacted finite samples once for first-order extraction.
 
-    ``sampled`` may reuse the exact, finite samples returned by preprocessing. Its
-    NumPy boolean-mask order must match ``image[valid]``; removing an enclosing
-    empty grid shell preserves that order. No source conversion or finite check is
-    repeated here. ``integer_bounds`` may carry exact bounded-integral admission
-    from preprocessing. Non-finite background pixels are never represented or classified.
+    ``samples`` reuses the exact, finite 1-D vector returned by preprocessing in
+    source traversal order. ``integer_bounds`` may carry exact bounded-integral
+    admission from preprocessing. Non-finite background pixels never enter here.
     """
-    samples = image[valid] if sampled is None else sampled
     bits = samples.view(np.uint64)
-    row_width, count = int(image.size), int(samples.size)
+    row_width = int(samples.size)
     if integer_bounds is None:
         high, low, error = prepare_source_pair(samples)
         zero_residual = not bool(np.any(low))
@@ -127,19 +119,6 @@ def prepare_first_order_source(
             levels <= min(65536, row_width) and not bool(np.any(bits == _SIGN))
         )
 
-    def padded_float(part: NDArray[np.float32]) -> NDArray[np.float32]:
-        if count == row_width:
-            return part.reshape(1, -1)
-        padded = np.zeros(image.shape, dtype=np.float32)
-        padded[valid] = part
-        return padded.reshape(1, -1)
-
-    if count == row_width:
-        padded_bits = bits.reshape(1, -1)
-    else:
-        padded_bits = np.zeros(image.shape, dtype=np.uint64)
-        padded_bits[valid] = bits
-        padded_bits = padded_bits.reshape(1, -1)
     return FirstOrderSource(
         source_normal=source_normal,
         zero_residual=zero_residual,
@@ -148,10 +127,8 @@ def prepare_first_order_source(
         integer_quantiles=integer_quantiles,
         integer_minimum=integer_minimum,
         integer_maximum=integer_maximum,
-        high=padded_float(high),
-        low=padded_float(low),
-        representation_error=padded_float(error),
-        source_bits=padded_bits,
-        row_width=row_width,
-        count=count,
+        high=high.reshape(1, -1),
+        low=low.reshape(1, -1),
+        representation_error=error.reshape(1, -1),
+        source_bits=bits.reshape(1, -1),
     )

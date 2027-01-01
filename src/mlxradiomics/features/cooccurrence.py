@@ -48,7 +48,6 @@ def aggregate_glcm(
     settings: Settings,
     dtype: mx.Dtype,
     batch: int,
-    method: str,
 ) -> dict[str, mx.array]:
     """Average the selected GLCM features over directions, for ``batch`` rows.
 
@@ -89,7 +88,7 @@ def aggregate_glcm(
             evaluate(angles, *(a for t in totals.values() for a in t.arrays()),
                      mcc_total, mcc_angles)
             continue
-        counts = histogram(left, right, valid, ng, method=method)
+        counts = histogram(left, right, valid, ng, method="mlx")
         if settings.symmetrical_glcm:
             counts = counts + mx.swapaxes(counts, 1, 2)
         if ordinary:
@@ -132,13 +131,12 @@ def aggregate_roi_glcm(
     ng: int,
     settings: Settings,
     dtype: mx.Dtype,
-    method: str,
 ) -> dict[str, mx.array]:
     """Average ROI GLCM features using the resident grid when admitted."""
     batched = batched_roi_glcm(bins, mask, ng, settings, dtype, compensated_mcc=False)
     if batched is not None:
         return batched
-    return aggregate_glcm(roi_pairs(bins, mask, settings), ng, settings, dtype, 1, method)
+    return aggregate_glcm(roi_pairs(bins, mask, settings), ng, settings, dtype, 1)
 
 
 def batched_roi_glcm(

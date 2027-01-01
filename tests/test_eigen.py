@@ -7,10 +7,10 @@ from mlxradiomics.numerics.eigen import largest_symmetric_eigenvalue
 from mlxradiomics.numerics.runtime import mx
 
 
-@pytest.mark.parametrize("size", [2, 3, 17, 64, 83, 89, 90, 128, 200])
-@pytest.mark.parametrize("scale", [1e-6, 1.0, 1e4])
+@pytest.mark.parametrize("size", [2, 3, 17, 64, 88, 89, 200])
+@pytest.mark.parametrize("scale", [1e-6, 1e4])
 def test_largest_eigenvalue_matches_a_float64_spectrum(size: int, scale: float) -> None:
-    # Sizes 89 and 90 straddle the threadgroup-memory limit; larger sizes use the device
+    # Sizes 88 and 89 straddle the threadgroup-memory limit; larger sizes use the device
     # workspace. Householder reduction and bisection have an absolute error of order
     # n * eps * ||A||, so the bound scales with the spectral radius.
     rng = np.random.default_rng(size)

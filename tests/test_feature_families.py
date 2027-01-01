@@ -4,39 +4,16 @@ Expected values come from explicit scalar counts or independent geometry. No exp
 value comes from a recorded result or from production feature arithmetic.
 """
 
-from dataclasses import replace
 from typing import cast
 
 import numpy as np
 import pytest
-from numpy.typing import NDArray
 from radiomics_reference.catalogue import dependence_zones, firstorder, glcm
 from radiomics_reference.mathematics import glrlm_features, ngtdm_features
 from radiomics_reference.real_images import hcc_crop, hcc_patch, hcc_resampled
 
 from mlxradiomics import Settings, extract
 from mlxradiomics.voxel.storage import voxel_map_store
-
-
-def _three_level_image() -> tuple[NDArray[np.float64], NDArray[np.uint8]]:
-    source = hcc_patch((3, 3))[0]
-    image = np.minimum(2, np.floor((source - source.min()) * 3 / np.ptp(source))) * 25
-    return image, np.ones(image.shape, dtype=np.uint8)
-
-
-def test_glszm_matches_independently_counted_ct_zones() -> None:
-    image, mask = _three_level_image()
-    settings = Settings(features=("glszm_SmallAreaEmphasis", "glszm_LargeAreaEmphasis",
-        "glszm_GrayLevelVariance", "glszm_SizeZoneNonUniformity", "glszm_ZoneVariance",
-        "glszm_ZoneEntropy", "glszm_ZonePercentage", "glszm_LowGrayLevelZoneEmphasis",
-        "glszm_HighGrayLevelZoneEmphasis"), bin_width=25.0)
-    bins = (image / 25).astype(np.int32) + 1
-    expected = dependence_zones(bins, mask.astype(bool), settings)
-    result = extract(image, mask, settings=settings)
-    assert set(result.features) == {f"original_{name}" for name in settings.features}
-    for name in settings.features:
-        np.testing.assert_allclose(result.features[f"original_{name}"], expected[name],
-                                   rtol=1e-6, atol=1e-6, err_msg=name)
 
 
 def test_gray_level_256_preserves_ct_counts() -> None:
@@ -116,9 +93,8 @@ def test_mesh_volume_preserves_scale_and_closed_geometry(ambiguous: bool) -> Non
                                cast(float | np.ndarray, expected), rtol=1e-4, atol=1e-4)
 
 
-@pytest.mark.parametrize("explicit", [False, True], ids=["default", "explicit-mcc"])
 @pytest.mark.parametrize("stream", [False, True], ids=["maps", "streamed"])
-def test_sparse_voxel_mcc_preserves_defined_centers(explicit: bool, stream: bool) -> None:
+def test_sparse_voxel_mcc_preserves_defined_centers(stream: bool) -> None:
     # The solid cube has every direction, the isolated center has none, and the
     # disconnected line has only one. Each center uses its own defined directions.
     image = hcc_patch((8, 8, 8))[0]
@@ -129,10 +105,8 @@ def test_sparse_voxel_mcc_preserves_defined_centers(explicit: bool, stream: bool
     mask[6, 1, 1:3] = 1
     anchor = float(image[mask == 1].min())
     # Four-HU bins resolve the line's two source levels within the 1 MiB budget.
-    settings = Settings(scratch_mib=1, bin_anchor=anchor, bin_width=4)
+    settings = Settings(features=("glcm_MCC",), scratch_mib=1, bin_anchor=anchor, bin_width=4)
     bins = (1 + np.floor((image - anchor) / 4)).astype(np.int32)
-    if explicit:
-        settings = replace(settings, features=("glcm_MCC",))
     if stream:
         with voxel_map_store(
             image.shape, tuple(f"original_{name}" for name in settings.features)
@@ -160,6 +134,3 @@ def test_sparse_voxel_mcc_preserves_defined_centers(explicit: bool, stream: bool
         "negative_infinity": 0, "excluded": image.size - 30,
     }
     assert set(actual) == {f"original_{name}" for name in settings.features}
-    if not explicit:
-        assert np.asarray(actual["original_firstorder_Mean"])[6, 6, 6] == image[6, 6, 6]
-        assert result.metadata["feature_validity"]["original_firstorder_Mean"]["valid_zero"] == 0

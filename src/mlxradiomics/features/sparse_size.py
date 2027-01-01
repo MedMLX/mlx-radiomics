@@ -66,21 +66,17 @@ def sparse_size_statistics(
     family: str,
     selected: Collection[str] | None = None,
     *,
-    voxel_count: mx.array | int | None = None,
+    voxel_count: mx.array | None = None,
     total_count: mx.array | None = None,
-    coalesced: bool = False,
 ) -> dict[str, mx.array]:
-    """Evaluate size-matrix features from padded ``(batch, occupied cells)`` arrays.
+    """Evaluate size-matrix features from coalesced ``(batch, occupied cells)`` arrays.
 
-    Each key is ``(gray_level - 1) * column_count + size - 1``. Counts are
-    nonnegative integers; padded entries have zero count. GLDZM requires an
-    explicit voxel count because its distance index cannot reconstruct volume.
-    All count, marginalization and feature arithmetic runs in batched Metal
+    Each key is ``(gray_level - 1) * column_count + size - 1``, produced by
+    ``sparse_counts.coordinate_counts`` or ``merge_counts`` (each row sorted, unique,
+    positive counts packed at the front, with zero-count padding at the tail). GLDZM
+    requires an explicit voxel count because its distance index cannot reconstruct
+    volume. All count, marginalization and feature arithmetic runs in batched Metal
     segmented operations without per-row host synchronizations.
-
-    ``coalesced`` states that the arrays come from ``sparse_counts.coordinate_counts``
-    or ``merge_counts`` (each row sorted, unique, positive counts packed at the front,
-    with zero-count padding at the tail).
     """
     spec, requested, voxels = parse_size_request(family, selected, voxel_count)
     size, small, large, low, high, entropy, variance, percentage = spec
@@ -91,10 +87,6 @@ def sparse_size_statistics(
         keys = mx.zeros((batch, 1), dtype=mx.int64)
         counts = mx.zeros((batch, 1), dtype=mx.int32)
     exact = counts.astype(mx.int64)
-    if not coalesced:
-        keys, exact = _segmented_group_sums(
-            keys.astype(mx.int64), exact, (counts > 0) & (keys >= 0), sorted_already=False,
-        )
     totals = (
         mx.sum(exact, axis=1) if total_count is None
         else total_count.astype(mx.int64)
@@ -126,7 +118,7 @@ def sparse_size_statistics(
         add_sum(large + "Emphasis", p * j_squared)
 
     marginal_specs = (
-        (i, "GrayLevel", "GrayLevelVariance", coalesced),
+        (i, "GrayLevel", "GrayLevelVariance", True),
         (j, size, variance, False),
     )
     for indices, group, variance_name, is_sorted in marginal_specs:

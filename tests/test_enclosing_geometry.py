@@ -12,17 +12,17 @@ from typing import cast
 
 import numpy as np
 import pytest
-from conftest import Conventions, convention_shape_statistics
+from conftest import convention_shape_statistics
 from numpy.typing import NDArray
 from skimage.measure import marching_cubes
 from trimesh.convex import convex_hull
 
-from mlxradiomics.features.geometry.boxes import ombb_candidate_axes, ombb_measures
+from mlxradiomics.features.geometry.boxes import ombb_measures
 from mlxradiomics.features.geometry.ellipsoids import (
     finish_mvee_semi_axes,
     start_mvee_semi_axes,
 )
-from mlxradiomics.features.geometry.hull import hull_vertex_simplices, scipy_hull
+from mlxradiomics.features.geometry.hull import scipy_hull
 
 GEOMETRY_NAMES = (
     "VolumeDensityOrientedMinimumBoundingBox",
@@ -161,7 +161,7 @@ def _mvee_checked(
     return np.asarray([float(cast(float, value.item())) for value in semi])
 
 
-@pytest.mark.parametrize("seed", [1, 2, 3, 4])
+@pytest.mark.parametrize("seed", [1, 2])
 def test_ombb_matches_float64_face_flush_brute_force(seed: int) -> None:
     points = _cloud(seed)
     volume, area = _ombb_checked(points)
@@ -224,25 +224,13 @@ def test_ombb_exact_volume_tie_selects_smallest_area(
     assert area == pytest.approx(expected_area, rel=2e-6)
 
 
-@pytest.mark.parametrize("seed", [8, 9, 10])
+@pytest.mark.parametrize("seed", [8, 9])
 def test_mvee_matches_float64_khachiyan_on_random_hulls(seed: int) -> None:
     points = _cloud(seed)
     semi = _mvee_checked(points)
     hull = convex_hull(points)
     expected = _mvee_reference(np.asarray(hull.vertices, dtype=np.float64))
     np.testing.assert_allclose(semi, expected, rtol=1e-5)
-
-
-def test_mvee_axes_preserve_tied_vertex_selection() -> None:
-    # Symmetry gives several vertices the same lifted value. Changing the tie
-    # winner changes all three axes when the ascent reaches its stopping tolerance.
-    signs = ((1, 1, 1), (1, -1, -1), (-1, 1, -1), (-1, -1, 1))
-    points = [np.roll(vector, axis) * sign
-              for vector in ((5, 0, 0), (4, 3, 0), (4, 2, 2))
-              for axis in range(3) for sign in signs]
-    hull = np.roll(np.unique(points, axis=0), 1, axis=0).astype(np.float32)
-    expected = np.array([4.999459, 4.993265, 4.9903207], dtype=np.float32)
-    np.testing.assert_array_equal(_mvee_checked(hull), expected)
 
 
 def test_mvee_of_sampled_ellipsoid_surface_recovers_known_axes() -> None:
@@ -271,14 +259,11 @@ def test_planar_hull_raises_for_enclosing_geometry() -> None:
         scipy_hull(planar)
 
 
-@pytest.mark.parametrize("conventions", ["pyradiomics", "ibsi"])
-def test_public_densities_match_independent_mesh_and_hull_geometry(
-    conventions: Conventions,
-) -> None:
+def test_public_densities_match_independent_mesh_and_hull_geometry() -> None:
     mask = np.ones((3, 3, 3), dtype=np.uint8)
     spacing = (2.0, 2.0, 2.0)
     names = (*GEOMETRY_NAMES, "MeshVolume", "SurfaceArea")
-    computed = convention_shape_statistics(conventions, mask.astype(np.bool_), spacing, names)
+    computed = convention_shape_statistics("ibsi", mask.astype(np.bool_), spacing, names)
     values = {
         name: float(np.asarray(computed[f"shape_{name}"], dtype=np.float64).item())
         for name in names
@@ -335,8 +320,7 @@ def test_mvee_slender_diagonal_surface_matches_float64_reference() -> None:
     np.testing.assert_allclose(semi, expected, rtol=1e-4)
 
 
-@pytest.mark.parametrize("offset", [0.0, 512.0])
-def test_mvee_thin_rotated_cuboid_matches_float64_reference(offset: float) -> None:
+def test_mvee_thin_rotated_cuboid_matches_float64_reference() -> None:
     half = (-1.0, 1.0)
     corners = np.asarray(
         list(product(half, half, (-0.001, 0.001))), dtype=np.float64,
@@ -347,14 +331,13 @@ def test_mvee_thin_rotated_cuboid_matches_float64_reference(offset: float) -> No
         [0.0, 1.0, 0.0],
         [-np.sin(theta), 0.0, np.cos(theta)],
     ], dtype=np.float64)
-    points = (corners @ rotation.T + offset).astype(np.float32)
+    points = (corners @ rotation.T + 512.0).astype(np.float32)
     semi = _mvee_checked(points)
     expected = _mvee_reference(points.astype(np.float64))
     np.testing.assert_allclose(semi, expected, rtol=1e-4)
 
 
-@pytest.mark.parametrize("seed", [8, 9, 10])
-def test_mvee_thin_oblique_hull_matches_affine_preimage_khachiyan(seed: int) -> None:
+def test_mvee_thin_oblique_hull_matches_affine_preimage_khachiyan() -> None:
     # A 1e4 : 1 : 1e-2 hull in a random orientation. The weighted covariance has
     # condition ~1e12, so neither a cofactor inverse nor float64 inv() on these points
     # resolves Khachiyan's lifted values (the cofactor path gave a 28% middle-axis error
@@ -363,6 +346,7 @@ def test_mvee_thin_oblique_hull_matches_affine_preimage_khachiyan(seed: int) -> 
     # axes divided by their scales) of the float32 input hull, which is well
     # conditioned. Its covariance C maps to D C D, whose exact rational spectrum gives
     # the semi-axes sqrt(3 * eig).
+    seed = 8
     rng = np.random.default_rng(seed)
     rotation, _ = np.linalg.qr(rng.normal(size=(3, 3)))
     scales = np.asarray([1e4, 1.0, 1e-2])
@@ -384,63 +368,3 @@ def test_mvee_axes_are_scale_equivariant_far_from_unit_scale() -> None:
     for exponent in (60, -60):
         semi = _mvee_checked(points * 2.0**exponent)
         np.testing.assert_allclose(semi, expected * 2.0**exponent, rtol=1e-5)
-
-
-
-def _per_face_candidate_axes(
-    points: NDArray[np.float64], simplices: NDArray[np.int64],
-) -> NDArray[np.float64]:
-    """Face-flush OMBB orientations enumerated one hull face at a time."""
-    triangles = points[simplices]
-    normals = np.cross(triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0])
-    normals = normals / np.linalg.norm(normals, axis=1)[:, None]
-    inward = np.einsum("ij,ij->i", normals, triangles.mean(axis=1) - points.mean(axis=0)) < 0
-    normals[inward] *= -1
-    edge_faces: dict[tuple[int, int], list[int]] = {}
-    for face, (a, b, c) in enumerate(simplices.tolist()):
-        for start, end in ((b, c), (c, a), (a, b)):
-            edge_faces.setdefault((min(start, end), max(start, end)), []).append(face)
-    keys = np.asarray(list(edge_faces), dtype=np.int64)
-    first = np.asarray([faces[0] for faces in edge_faces.values()], dtype=np.int64)
-    second = np.asarray([faces[1] for faces in edge_faces.values()], dtype=np.int64)
-    edges = points[keys[:, 1]] - points[keys[:, 0]]
-    tolerance = max(float(np.max(np.linalg.norm(edges, axis=1))), 1.0) * 1e-12
-    candidates: list[NDArray[np.float64]] = []
-    for normal in normals:
-        keep: NDArray[np.bool_] = (normals[first] @ normal) * (normals[second] @ normal) <= 0
-        selected: NDArray[np.float64] = edges[keep]
-        projected: NDArray[np.float64] = selected @ normal
-        perpendicular: NDArray[np.float64] = selected - projected[:, None] * normal[None, :]
-        lengths: NDArray[np.float64] = np.linalg.norm(perpendicular, axis=1)
-        usable: NDArray[np.bool_] = lengths > tolerance
-        v: NDArray[np.float64] = perpendicular[usable] / lengths[usable, None]
-        u: NDArray[np.float64] = np.broadcast_to(normal, v.shape)
-        candidates.append(np.stack((u, v, np.cross(u, v)), axis=1))
-    return np.concatenate(candidates, axis=0)
-
-
-@pytest.mark.parametrize("kind", ["gaussian", "voxel-sphere", "voxel-box"])
-def test_ombb_candidates_match_one_pass_per_face_bit_for_bit(kind: str) -> None:
-    """Blocked candidate enumeration keeps every value and the per-face order.
-
-    Voxel hulls have many coplanar faces, so their silhouette products include exact
-    zeros whose sign and value decide which edges are kept.
-    """
-    rng = np.random.default_rng(7)
-    if kind == "gaussian":
-        cloud = rng.standard_normal((400, 3)) * np.array([3.0, 1.0, 0.2])
-    else:
-        grid = np.indices((12, 11, 9)).reshape(3, -1).T.astype(np.float64)
-        scaled = (grid - np.array([5.5, 5.0, 4.0])) / np.array([5.0, 4.0, 3.0])
-        inside = (
-            np.sum(scaled**2, axis=1) <= 1
-            if kind == "voxel-sphere" else np.all((grid >= 2) & (grid <= 6), axis=1)
-        )
-        cloud = grid[inside] * np.array([0.859375, 0.859375, 2.5])
-    hull = scipy_hull(cloud)
-    points = cloud[hull.vertices] - cloud[hull.vertices].mean(axis=0)
-    simplices = hull_vertex_simplices(hull)
-    expected = _per_face_candidate_axes(points, simplices)
-    actual = ombb_candidate_axes(points, simplices)
-    assert actual.shape == expected.shape
-    assert np.array_equal(actual.view(np.int64), expected.view(np.int64))

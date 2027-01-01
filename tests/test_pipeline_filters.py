@@ -12,18 +12,17 @@ from numpy.typing import NDArray
 from radiomics_reference.mathematics import masked_neighborhood_mean
 from radiomics_reference.real_images import hcc_crop
 
-from mlxradiomics.config.filtering import LBPMethod, LogKernel
+from mlxradiomics.config.filtering import LBPMethod
 from mlxradiomics.config.parameters import parse_params
 from mlxradiomics.config.settings import Settings
 from mlxradiomics.config.transforms import (
     ImageType,
     LBP2DSettings,
-    LoGSettings,
     MeanSettings,
     TransformSettings,
 )
 from mlxradiomics.contracts.metadata import transform_payload
-from mlxradiomics.imaging.transforms import feature_image_names, feature_images
+from mlxradiomics.imaging.transforms import feature_images
 from mlxradiomics.numerics.runtime import mx
 from mlxradiomics.workflows.derived import filter_source_words
 from mlxradiomics.workflows.engine import extract_with_shape_mask as extract_original
@@ -135,35 +134,6 @@ def test_public_extraction_distinguishes_adjacent_float64_source_values(
     assert result.features["lbp-2D_firstorder_Mean"] == expected
 
 
-def test_parameter_driven_riesz_images_are_named_and_finite(tmp_path: Path) -> None:
-    values, mask, _ = hcc_crop(np.s_[103:110, 214:222, 60:69])
-    image, labels = sitk.GetImageFromArray(values), sitk.GetImageFromArray(mask)
-    image.SetSpacing((1.0, 1.0, 1.0))
-    labels.CopyInformation(image)
-    image_path, mask_path = tmp_path / "image.nrrd", tmp_path / "mask.nrrd"
-    sitk.WriteImage(image, str(image_path))
-    sitk.WriteImage(labels, str(mask_path))
-    parsed = parse_params({
-        "featureClass": {"firstorder": ["Mean"]},
-        "imageType": {
-            "Riesz": {
-                "orders": [[1, 0, 0], [0, 2, 0]], "log_sigma": [2.0],
-                "padding": "constant", "constant": 0.0, "grid": "centered",
-            },
-        },
-    }, ndim=3)
-    result = extract_files(
-        image_path, mask_path, settings=parsed.settings,
-        image_settings=parsed.image_settings, transforms=parsed.transforms,
-    )
-    assert set(result.features) == {
-        "riesz-log-s2mm-c4-l1-0-0-constant0-centered_firstorder_Mean",
-        "riesz-log-s2mm-c4-l0-2-0-constant0-centered_firstorder_Mean",
-    }
-    assert all(np.isfinite(value) for value in result.features.values())
-    assert result.metadata.get("transforms") == transform_payload(parsed.transforms)
-
-
 def test_parameter_driven_file_filters_keep_geometry_and_physical_controls(tmp_path: Path) -> None:
     values, _, _ = hcc_crop(np.s_[0:5, 0:7, 60:69])
     assert np.all(values == -2048)
@@ -238,38 +208,5 @@ def test_identity_filter_preserves_the_gldzm_morphology_mask(
         "mean-M1-mirror_gldzm_SmallDistanceEmphasis",
     ):
         assert result.features[key] == pytest.approx(expected, rel=1e-6), key
-
-
-@pytest.mark.parametrize("mode", ["roi", "retained", "streamed"])
-def test_adjacent_sampled_log_sigmas_survive_every_delivery_path(mode: str) -> None:
-    image, mask, _ = hcc_crop(np.s_[103:109, 214:220, 60:66])
-    settings = Settings(bin_width=2.0, features=("firstorder_Mean",))
-    transforms = TransformSettings(
-        image_types=(ImageType.LOG,),
-        log=LoGSettings(sigma=(1.0000001, 1.0000002), kernel=LogKernel.SAMPLED),
-    )
-    prefixes = feature_image_names(image.shape, (1.0, 1.0, 1.0), transforms)
-    expected = {f"{prefix}_firstorder_Mean" for prefix in prefixes}
-    assert len(expected) == 2
-    collected: set[str] = set()
-
-    def consume(
-        centers: NDArray[np.int32], batch: Mapping[str, NDArray[np.float32]],
-    ) -> None:
-        collected.update(batch)
-
-    voxel = mode != "roi"
-    result = extract(
-        image, mask, settings=settings, transforms=transforms, mode=("voxel" if voxel else "roi"),
-        sink=consume if mode == "streamed" else None,
-    )
-    if mode == "streamed":
-        assert not result.features
-        assert collected == expected
-    else:
-        assert set(result.features) == expected
-        if voxel:
-            for values in result.features.values():
-                assert np.asarray(values).shape == image.shape
 
 

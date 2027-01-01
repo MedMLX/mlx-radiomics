@@ -36,7 +36,7 @@ _SIZE_SPECS: dict[str, _SizeSpec] = {
 def parse_size_request(
     family: str,
     selected: Collection[str] | None,
-    voxel_count: mx.array | int | None,
+    voxel_count: mx.array | None,
 ) -> tuple[_SizeSpec, frozenset[str] | None, mx.array | None]:
     """Validate ``family`` and ``voxel_count`` and normalize ``selected`` and ``voxels``."""
     if family not in _SIZE_SPECS:
@@ -44,11 +44,7 @@ def parse_size_request(
     requested = None if selected is None else frozenset(selected)
     if family == "gldzm" and voxel_count is None and (requested is None or requested):
         raise ValueError("gldzm requires an explicit voxel_count")
-    voxels = (
-        None if voxel_count is None else
-        mx.array(voxel_count, dtype=mx.int64)
-        if isinstance(voxel_count, int) else voxel_count.astype(mx.int64)
-    )
+    voxels = None if voxel_count is None else voxel_count.astype(mx.int64)
     return _SIZE_SPECS[family], requested, voxels
 
 
@@ -77,7 +73,7 @@ def size_statistics(
     family: str,
     selected: Collection[str] | None = None,
     *,
-    voxel_count: mx.array | int | None = None,
+    voxel_count: mx.array | None = None,
     total_count: mx.array | None = None,
 ) -> dict[str, mx.array]:
     """Compute GLDM, GLRLM, GLSZM or GLDZM features from count matrices.
@@ -92,8 +88,8 @@ def size_statistics(
             ``SmallAreaEmphasis`` or ``SmallDistanceEmphasis``.
         selected: Statistic names without the family prefix, or ``None`` to compute every
             statistic. Only requested features are constructed.
-        voxel_count: Number of voxels represented by each row, as an integer or
-            ``(batch,)`` integer array. Required for ``"gldzm"`` because a distance index
+        voxel_count: Number of voxels represented by each row, as a ``(batch,)``
+            integer array. Required for ``"gldzm"`` because a distance index
             cannot reconstruct voxel count from ``distance * zone count``. For ``"gldm"``
             it supplies the explicit denominator of ``DependencePercentage``; when
             omitted, the GLDM construction guarantees ``N_s == N_v`` and the ratio is one.

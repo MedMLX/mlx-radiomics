@@ -43,19 +43,22 @@ def test_undefined_kurtosis_keeps_harmonic_features_and_validity(
         assert kurtosis[0, 0, 0] == pytest.approx(-2 / 3, rel=1e-6)
         assert np.isnan(kurtosis[3:5, 3:5, 3:5]).all()
         assert counts["finite"] == 1 and counts["nan"] == 8
-        streamed: dict[str, NDArray[np.float32]] = {}
+        if map_dtype == "float64":
+            streamed: dict[str, NDArray[np.float32]] = {}
 
-        def consume(centers: NDArray[np.int32], batch: Mapping[str, NDArray[np.float32]]) -> None:
-            for name, values in batch.items():
-                output = streamed.setdefault(name, np.zeros(image.shape, np.float32))
-                output[tuple(centers.T)] = values
+            def consume(
+                centers: NDArray[np.int32], batch: Mapping[str, NDArray[np.float32]],
+            ) -> None:
+                for name, values in batch.items():
+                    output = streamed.setdefault(name, np.zeros(image.shape, np.float32))
+                    output[tuple(centers.T)] = values
 
-        collected = extract(image, mask, settings=settings, transforms=options,
-                                   mode="voxel", sink=consume)
-        assert collected.features == {}
-        assert collected.metadata["feature_validity"] == result.metadata["feature_validity"]
-        for name, values in result.features.items():
-            np.testing.assert_allclose(streamed[name], values, rtol=0, atol=0, equal_nan=True)
+            collected = extract(image, mask, settings=settings, transforms=options,
+                                mode="voxel", sink=consume)
+            assert collected.features == {}
+            assert collected.metadata["feature_validity"] == result.metadata["feature_validity"]
+            for name, values in result.features.items():
+                np.testing.assert_allclose(streamed[name], values, rtol=0, atol=0, equal_nan=True)
     else:
         assert harmonic == pytest.approx((sqrt(pi) / 2 + 8 * sqrt(4 * pi)) / 9, rel=1e-6)
         assert np.isnan(kurtosis)
@@ -182,27 +185,3 @@ def test_near_float32_limit_field_keeps_the_unit_amplitude_descriptor(amplitude:
     assert outputs["lbp-3D-m1"][3, 3, 3] == reference["lbp-3D-m1"][3, 3, 3]
     assert outputs["lbp-3D-k"][3, 3, 3] == pytest.approx(
         reference["lbp-3D-k"][3, 3, 3], rel=1e-5)
-
-
-def test_integer_ct_samples_near_rounding_thresholds_match_float64_reference() -> None:
-    # On this real CT patch, float32 spline samples fall within roundoff of a half-integer
-    # (the sampler used to refuse it); they are resolved in float64 on the host.
-    from test_transforms import lbp3d_reference
-
-    ct, _, _ = hcc_patch((9, 9, 9))
-    image = ct.astype(np.int16)
-    mask = np.zeros(image.shape, bool)
-    mask[3:6, 3:6, 3:6] = True
-    options = TransformSettings(
-        image_types=(ImageType.LBP3D,),
-        lbp3d=LBP3DSettings(levels=2, subdivision=1, radius=1.0),
-    )
-    with mx.stream(mx.gpu):
-        actual = list(feature_images(mx.array(image.astype(np.float32)), (1.0, 1.0, 1.0),
-                                     options, mask=mx.array(mask), source_dtype=image.dtype))
-    expected = lbp3d_reference(image, mask, levels=2, radius=1.0, subdivision=1)
-    for output, reference_values in zip(actual, expected, strict=True):
-        np.testing.assert_allclose(
-            np.asarray(output.image, dtype=np.float64)[mask], reference_values,
-            rtol=1e-4, atol=1e-4, err_msg=output.name,
-        )

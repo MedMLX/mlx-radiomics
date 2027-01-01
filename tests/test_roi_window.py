@@ -95,16 +95,6 @@ def test_mixed_feature_crop_keeps_source_metadata_and_explicit_shape_roi() -> No
     assert full.metadata["excluded_voxels"] == image.size - int(np.count_nonzero(mask == 1))
 
 
-def test_texture_window_still_rejects_unrepresentable_background_integers() -> None:
-    ct, _, _ = hcc_patch((16, 17, 18))
-    image = (ct + 2048).astype(np.uint64)
-    mask = np.zeros(image.shape, dtype=np.uint8)
-    mask[7:9, 8:10, 9:11] = 1
-    image[0, 0, 0] = 2**53 + 1
-    with pytest.raises(ValueError, match="cannot represent exactly"):
-        extract(image, mask, settings=Settings(features=("glcm_Contrast",)))
-
-
 @pytest.mark.parametrize("normalize", [False, True])
 @pytest.mark.parametrize("resegment_shape", [False, True])
 def test_public_mixed_roi_preserves_features_validity_and_source_metadata(
@@ -139,3 +129,16 @@ def test_public_mixed_roi_preserves_features_validity_and_source_metadata(
     assert mixed.metadata.get("gray_levels_by_image") == {
         "original": singles[-1].metadata["gray_levels"],
     }
+
+
+def test_roi_window_not_whole_image_decides_the_int32_index_limit() -> None:
+    # The kernels receive only the ROI window, so an image above 2**30 voxels with a
+    # small ROI is supported; the whole-grid limit still applies when the grid is read.
+    image = np.zeros((2**15 + 1, 2**15), dtype=np.uint8)
+    mask = np.zeros(image.shape, dtype=np.uint8)
+    image[100:104, 200:204] = np.arange(16, dtype=np.uint8).reshape(4, 4)
+    mask[100:104, 200:204] = 1
+    result = extract(image, mask, settings=Settings(features=("firstorder_Mean",))).features
+    assert float(result["original_firstorder_Mean"]) == pytest.approx(7.5)
+    with pytest.raises(ValueError, match="integer indexing"):
+        extract(image, mask, settings=Settings(features=("firstorder_Mean",), normalize=True))

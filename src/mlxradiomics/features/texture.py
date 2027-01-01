@@ -611,7 +611,7 @@ def zone_statistics(
     if matrix.cell_keys is not None:
         assert matrix.column_count is not None
         values = sparse_size_statistics(
-            matrix.cell_keys, matrix.counts, matrix.column_count, "glszm", selected, coalesced=True,
+            matrix.cell_keys, matrix.counts, matrix.column_count, "glszm", selected,
         )
     else:
         values = size_statistics(matrix.counts, "glszm", selected)

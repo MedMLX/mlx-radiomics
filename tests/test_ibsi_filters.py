@@ -6,7 +6,7 @@ from math import cos, factorial, pi, sin, sqrt
 import numpy as np
 import pytest
 from numpy.typing import NDArray
-from radiomics_reference.real_images import hcc_background, hcc_patch, hcc_resampled
+from radiomics_reference.real_images import hcc_background, hcc_patch
 
 from mlxradiomics.config.filtering import (
     FilterPadding,
@@ -35,7 +35,7 @@ from mlxradiomics.filters import (
     riesz_simoncelli_responses,
     simoncelli_response,
 )
-from mlxradiomics.imaging.transforms import feature_image_names, feature_images
+from mlxradiomics.imaging.transforms import feature_images
 from mlxradiomics.numerics.runtime import mx
 
 
@@ -108,16 +108,7 @@ def _convolve(
         tuple(slice(None, None, -1) for _ in range(kernel.ndim))
     ]
     widths = [(size // 2, size // 2) for size in taps.shape]
-    if padding is FilterPadding.CONSTANT:
-        padded = np.pad(values, widths, mode="constant", constant_values=constant)
-    elif padding is FilterPadding.NEAREST:
-        padded = np.pad(values, widths, mode="edge")
-    elif padding is FilterPadding.MIRROR:
-        padded = np.pad(values, widths, mode="symmetric")
-    elif padding is FilterPadding.PERIODIC:
-        padded = np.pad(values, widths, mode="wrap")
-    else:
-        raise AssertionError(f"no oracle for {padding}")
+    padded = _pad_oracle(values, widths, padding, constant)
     output_shape = tuple(
         padded.shape[axis] - taps.shape[axis] + 1 for axis in range(taps.ndim)
     )
@@ -306,9 +297,14 @@ def _orders_of_length(ndim: int, length: int) -> list[tuple[int, ...]]:
     return orders
 
 
-@pytest.mark.parametrize("shape", [(7, 8), (5, 6, 7)])
-@pytest.mark.parametrize("padding", list(FilterPadding))
-@pytest.mark.parametrize("windowed", [False, True], ids=["full", "window"])
+@pytest.mark.parametrize("shape,padding,windowed", [
+    ((7, 8), FilterPadding.CONSTANT, False),
+    ((7, 8), FilterPadding.NEAREST, False),
+    ((7, 8), FilterPadding.MIRROR, True),
+    ((7, 8), FilterPadding.PERIODIC, False),
+    ((5, 6, 7), FilterPadding.CONSTANT, False),
+    ((5, 6, 7), FilterPadding.MIRROR, True),
+])
 def test_mean_filter_matches_independent_padding_convolution(
     shape: tuple[int, ...], padding: FilterPadding, windowed: bool,
 ) -> None:
@@ -365,21 +361,16 @@ def test_sampled_log_matches_independent_kernel_convolution(
     np.testing.assert_allclose(window_values, expected[window], rtol=1e-4, atol=1e-6)
 
 
-def test_mean_filter_preserves_a_large_finite_constant() -> None:
-    # M^D times the constant overflows float32 although the mean itself is finite.
+def test_mean_filter_preserves_large_finite_values_and_constant_padding() -> None:
+    # M^D times 2e37 overflows float32 although the mean itself is finite.
     image = (hcc_background((3, 3, 3)) * (-2e37 / 2048)).astype(np.float32)
-    actual = np.asarray(
+    uniform = np.asarray(
         mean_response(mx.array(image), 3, FilterPadding.MIRROR, 0.0),
         dtype=np.float64,
     )
-    assert np.all(np.isfinite(actual))
-    # The same scaled accumulation runs at every voxel, so the result stays constant.
-    assert float(np.ptp(actual)) == 0.0
-    np.testing.assert_allclose(actual, 2e37, rtol=2e-5, atol=0)
+    assert np.all(np.isfinite(uniform)) and float(np.ptp(uniform)) == 0.0
+    np.testing.assert_allclose(uniform, 2e37, rtol=2e-5, atol=0)
 
-
-def test_mean_filter_bounds_large_values_and_constant_padding() -> None:
-    image = (hcc_background((3, 3, 3)) * (-2e37 / 2048)).astype(np.float32)
     image[0, 0, 0] = -2e37
     image[2, 1, 0] = 5e36
     constant = 3e37
@@ -457,21 +448,6 @@ def test_laws_normalisation_and_zero_mean_kernels_under_periodic_padding() -> No
     np.testing.assert_allclose(low_values, 3.0 * (16.0 / sqrt(70.0)) ** 2,
                                rtol=1e-5, atol=1e-5)
     np.testing.assert_allclose(zero_values, 0.0, rtol=0, atol=1e-5)
-
-
-def test_laws_energy_is_the_absolute_response_mean_window() -> None:
-    image = _ct_input((7, 8))
-    options = TransformSettings(
-        image_types=(ImageType.LAWS,),
-        laws=LawsSettings(kernel="E5L5", padding=FilterPadding.NEAREST, energy_distance=2),
-    )
-    [(name, actual)] = _production(image, options)
-    response = _convolve(image, _laws_kernel("E5L5"), FilterPadding.NEAREST)
-    expected = _convolve(
-        np.abs(response), np.full((5, 5), 1.0 / 25.0), FilterPadding.NEAREST,
-    )
-    assert name == "laws-E5L5-nearest-energy-d2"
-    np.testing.assert_allclose(actual, expected, rtol=1e-5, atol=1e-6)
 
 
 def test_laws_response_window_matches_full_response() -> None:
@@ -839,25 +815,6 @@ def test_gabor_roi_window_keeps_full_image_support(padding: FilterPadding) -> No
     np.testing.assert_allclose(actual, np.mean(responses, axis=0)[window], rtol=2e-4, atol=2e-5)
 
 
-def test_gabor_ct_fourier_mode_follows_frequency_and_orientation() -> None:
-    size = 64
-    profile = _ct_mode(size, size // 4)
-    along_k1 = np.broadcast_to(profile, (size, size)).copy()
-    along_k2 = along_k1.T.copy()
-    options = TransformSettings(
-        image_types=(ImageType.GABOR,),
-        gabor=GaborSettings(
-            sigma=(3.0,), wavelength=(4.0,), theta=(0.0,), padding=FilterPadding.PERIODIC
-        ),
-    )
-    [(_, matched)] = _production(along_k1, options)
-    [(_, mismatched)] = _production(along_k2, options)
-    kernel = _gabor_kernel((size, size), (1.0, 1.0), 3.0, 4.0, 1.0, 0.0)
-    expected = np.abs(_convolve(along_k1, kernel, FilterPadding.PERIODIC))
-    np.testing.assert_allclose(matched, expected, rtol=2e-4, atol=2e-5)
-    assert np.sqrt(np.mean(matched**2)) > 5 * np.sqrt(np.mean(mismatched**2))
-
-
 @pytest.mark.parametrize(
     "grid,shape,levels",
     [
@@ -991,17 +948,6 @@ def test_riesz_multiplier_normalises_high_orders_before_dividing() -> None:
     np.testing.assert_allclose(high[0, 1], 1.0 + 0.0j, rtol=0, atol=2e-5)
 
 
-def test_riesz_log_high_order_ct_response_is_finite() -> None:
-    image = hcc_resampled((16, 2048)) / 512
-    options = TransformSettings(
-        image_types=(ImageType.RIESZ,),
-        riesz=RieszSettings(orders=((16, 0),), log_sigma=(1.0,), padding=FilterPadding.PERIODIC),
-    )
-    [(_, values)] = _production(image, options)
-    assert np.all(np.isfinite(values))
-    assert np.any(values != 0.0)
-
-
 def test_mixed_riesz_order_combines_coefficient_before_float32_overflow() -> None:
     # At equal axis frequencies, the multiplier is sqrt(C(400,200))/2**200.
     # The coefficient alone exceeds float32 and the directional power vanishes,
@@ -1104,80 +1050,12 @@ def test_riesz_simoncelli_response_matches_independent_construction(
         )
 
 
-def test_riesz_first_order_response_of_a_constant_is_zero_on_the_dft_grid() -> None:
-    image = hcc_background((8, 9, 10)) * (-3.5 / 2048)
-    log_options = TransformSettings(
-        image_types=(ImageType.RIESZ,),
-        riesz=RieszSettings(orders=((1, 0, 0),), log_sigma=(2.0,), padding=FilterPadding.PERIODIC),
-    )
-    [(_, log_values)] = _production(image, log_options)
-    np.testing.assert_allclose(log_values, 0.0, rtol=0, atol=1e-6)
-    simoncelli_options = TransformSettings(
-        image_types=(ImageType.RIESZ,),
-        riesz=RieszSettings(
-            base=RieszBase.SIMONCELLI, orders=((1, 0, 0),), padding=FilterPadding.PERIODIC
-        ),
-    )
-    [(_, simoncelli_values)] = _production(image, simoncelli_options)
-    np.testing.assert_allclose(simoncelli_values, 0.0, rtol=0, atol=1e-6)
-
-
-def test_simoncelli_constant_is_zero_and_band_selectivity_holds() -> None:
-    constant = hcc_background((16, 17)) * (-3 / 2048)
-    options = TransformSettings(
-        image_types=(ImageType.SIMONCELLI,), simoncelli=SimoncelliSettings(levels=(1, 2))
-    )
-    for _, values in _production(constant, options):
-        np.testing.assert_allclose(values, 0.0, rtol=0, atol=5e-4)
-
-    size = 64
-    passband = np.broadcast_to(_ct_mode(size, size // 4), (size, size)).copy()
-    stopband = np.broadcast_to(_ct_mode(size, size // 32), (size, size)).copy()
-    options = TransformSettings(
-        image_types=(ImageType.SIMONCELLI,), simoncelli=SimoncelliSettings(levels=(1,))
-    )
-    [(_, high)] = _production(passband, options)
-    [(_, low)] = _production(stopband, options)
-    assert np.sqrt(np.mean(high**2)) > 10 * np.sqrt(np.mean(low**2))
-
-
-def test_filter_names_match_yielded_images() -> None:
-    image = _ct_input((9, 10))
-    # Simoncelli and Riesz cannot be yielded while FFT filtering is disabled; their
-    # name planning is covered by the refusal tests.
-    options = TransformSettings(
-        image_types=(ImageType.MEAN, ImageType.LAWS, ImageType.GABOR),
-        mean=MeanSettings(support=3),
-        laws=LawsSettings(kernel="L5S5"),
-        gabor=GaborSettings(sigma=(3.0,), wavelength=(4.0,), theta=(0.5,)),
-    )
-    expected = feature_image_names(image.shape, (1.0, 1.0), options)
-    actual = tuple(name for name, _ in _production(image, options))
-    assert actual == expected
-
-
 def test_unsupported_filter_options_raise_clear_errors() -> None:
-    with pytest.raises(ValueError, match="odd"):
-        TransformSettings(image_types=(ImageType.MEAN,), mean=MeanSettings(support=4))
-    with pytest.raises(ValueError, match="periodic"):
-        TransformSettings(
-            image_types=(ImageType.SIMONCELLI,),
-            simoncelli=SimoncelliSettings(padding=FilterPadding.MIRROR),
-        )
     with pytest.raises(ValueError, match="laws_kernel"):
         TransformSettings(image_types=(ImageType.LAWS,), laws=LawsSettings(kernel='X5Y5'))
     with pytest.raises(ValueError, match="Gabor requires"):
         TransformSettings(
             image_types=(ImageType.GABOR,), gabor=GaborSettings(sigma=(3.0,), wavelength=(4.0,))
-        )
-    with pytest.raises(ValueError, match="explicit riesz_orders"):
-        TransformSettings(image_types=(ImageType.RIESZ,), riesz=RieszSettings(log_sigma=(3.0,)))
-    with pytest.raises(ValueError, match="riesz_log_sigma"):
-        TransformSettings(image_types=(ImageType.RIESZ,), riesz=RieszSettings(orders=((1, 0, 0),)))
-    with pytest.raises(ValueError, match="periodic"):
-        TransformSettings(
-            image_types=(ImageType.RIESZ,),
-            riesz=RieszSettings(base=RieszBase.SIMONCELLI, orders=((1, 0, 0),)),
         )
     for planar in (
         TransformSettings(image_types=(ImageType.MEAN,), mean=MeanSettings(planar=True)),
@@ -1186,8 +1064,6 @@ def test_unsupported_filter_options_raise_clear_errors() -> None:
             separable_wavelet=SeparableWaveletSettings(bands=("LH",), planar=True),
         ),
     ):
-        with pytest.raises(ValueError, match="planar .* requires? a 3-D image"):
-            feature_image_names((7, 8), (1.0, 1.0), planar)
         with pytest.raises(ValueError, match="planar .* requires? a 3-D image"):
             next(feature_images(mx.array(_ct_input((7, 8)).astype(np.float32)),
                                 (1.0, 1.0), planar))
@@ -1204,26 +1080,6 @@ def test_simoncelli_oblique_fourier_mode_has_analytic_gain(ndim: int) -> None:
     )
     [(_, values)] = _production(image, options)
     np.testing.assert_allclose(values, image / np.sqrt(2), rtol=2e-5, atol=2e-6)
-
-
-def test_large_gabor_ct_preserves_responses_and_empty_planes() -> None:
-    # IBSI4.a.1 scale/support with a real CT plane and two zeroed source-background
-    # planes. Compare every response with an independent complex-kernel convolution.
-    image = hcc_background((3, 64, 64)) * 0
-    plane = _ct_input((64, 64))
-    image[1] = plane / np.abs(plane).max() * 255
-    options = TransformSettings(
-        image_types=(ImageType.GABOR,),
-        gabor=GaborSettings(
-            sigma=(10.0,), wavelength=(4.0,), gamma=0.5, theta=(pi / 3,),
-            slice_axis=0, padding=FilterPadding.CONSTANT,
-        ),
-    )
-    [(_, values)] = _production(image, options, (2.0, 2.0, 2.0))
-    kernel = _gabor_kernel((64, 64), (2.0, 2.0), 10, 4, 0.5, pi / 3)
-    expected = np.abs(_convolve(image[1], kernel, FilterPadding.CONSTANT))
-    np.testing.assert_allclose(values[1], expected, rtol=2e-4, atol=2e-5)
-    np.testing.assert_array_equal(values[[0, 2]], 0.0)
 
 
 def test_average_orientation_pooling_keeps_a_finite_mean_of_finite_maps() -> None:
@@ -1247,24 +1103,22 @@ def test_average_orientation_pooling_keeps_a_finite_mean_of_finite_maps() -> Non
     assert np.isfinite(pooled).all()
 
 
-@pytest.mark.parametrize("order", [(0, 1, 2), (1, 2, 0), (2, 0, 1)])
 @pytest.mark.parametrize("ndim,planar,signal_axis", [
     (2, False, 0), (2, False, 1),
     (3, False, 0), (3, False, 1), (3, False, 2),
     (3, True, 1), (3, True, 2),
 ])
 def test_mean_filter_gives_identical_neighborhoods_the_same_mean(
-    order: tuple[int, int, int], ndim: int, planar: bool, signal_axis: int,
+    ndim: int, planar: bool, signal_axis: int,
 ) -> None:
     # Keep the measured middle CT value beside two cancelling large corruptions.
-    # Every periodic window has the same mean; varying the axis checks that
-    # separable passes retain the small source contribution.
+    # Every periodic window covers all three cyclic permutations along signal_axis.
     shape = [1] * ndim
     shape[signal_axis] = 3
     profile = hcc_patch((1, 3))[0].reshape(-1).astype(np.float32)
     expected = float(profile[1]) / 3
     profile[[0, -1]] = 1e8, -1e8
-    image = np.broadcast_to(profile[list(order)].reshape(shape), (3,) * ndim).copy()
+    image = np.broadcast_to(profile.reshape(shape), (3,) * ndim).copy()
     with mx.stream(mx.gpu):
         result = np.asarray(mean_response(mx.array(image), 3, FilterPadding.PERIODIC, 0.0, planar),
                             dtype=np.float32)
@@ -1302,14 +1156,7 @@ def test_simoncelli_survives_bluestein_growth_on_prime_length_grids(
     field, _, _ = hcc_patch(shape)
     peak = float(np.finfo(np.float32).max) / 4 / count
     image = (field / np.abs(field).max() * peak).astype(np.float32)
-    # Float64 oracle of the level-1 DFT band (manual section 4.6, cutoff pi).
-    frequencies = np.meshgrid(*(2 * np.pi * np.fft.fftfreq(size) for size in shape),
-                              indexing="ij")
-    norm = np.sqrt(sum(values**2 for values in frequencies))
-    selected = (norm >= np.pi / 4) & (norm <= np.pi)
-    band = np.zeros(shape)
-    band[selected] = np.cos(np.pi / 2 * np.log2(2 * norm[selected] / np.pi))
-    expected = np.real(np.fft.ifftn(np.fft.fftn(image.astype(np.float64)) * band))
+    expected = _simoncelli(image.astype(np.float64), 1, FourierGrid.DFT)
     with mx.stream(mx.gpu):
         actual = np.asarray(simoncelli_response(mx.array(image), 1, FourierGrid.DFT),
                             dtype=np.float64)

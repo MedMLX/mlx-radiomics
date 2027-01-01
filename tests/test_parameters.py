@@ -182,54 +182,6 @@ def test_parameter_file_correct_mask_and_effective_settings(tmp_path: Path) -> N
     assert result["details"]["feature_count"] == len(features) == 4
 
 
-def test_map_descriptor_claims_the_input_voxel_grid_only_when_geometry_matches(
-    tmp_path: Path,
-) -> None:
-    image_path, mask_path = _inputs(tmp_path / "inputs")
-    result = run(
-        image_path=image_path, mask_path=mask_path, output_dir=tmp_path / "out",
-        params=_params(image_types={"Original": {}}, setting={}), voxel=True,
-    )
-    image_geometry, source_geometry = _geometry(result)
-    assert image_geometry == source_geometry
-    fields = _scalar_fields(result)
-    assert len(fields) == 2
-    assert {(entry["coordinate_space"], entry.get("grid_of")) for entry in fields} == {
-        ("image_voxel", "image_path"),
-    }
-
-
-def test_map_descriptor_reports_a_cropped_grid_as_physical(tmp_path: Path) -> None:
-    image_path, mask_path = _inputs(tmp_path / "inputs")
-    # Native spacing still crops around the ROI plus one voxel of padding.
-    params = _params(
-        image_types={"Original": {}},
-        setting={"resampledPixelSpacing": [1.5, 1.0, 0.8], "padDistance": 1},
-    )
-    result = run(
-        image_path=image_path, mask_path=mask_path, output_dir=tmp_path / "out",
-        params=params, voxel=True,
-    )
-    image_geometry, source_geometry = _geometry(result)
-    assert source_geometry["shape"] == [10, 11, 12]
-    assert image_geometry["shape"] != source_geometry["shape"]
-    fields = _scalar_fields(result)
-    assert fields
-    assert {(entry["coordinate_space"], entry.get("grid_of")) for entry in fields} == {
-        ("image_physical", None),
-    }
-    written = read_image(next(iter(_maps(result).values())))
-    np.testing.assert_allclose(
-        written.spacing, cast(list[float], image_geometry["spacing"]), rtol=0, atol=1e-6,
-    )
-    np.testing.assert_allclose(
-        written.origin, cast(list[float], image_geometry["origin"]), rtol=0, atol=1e-5,
-    )
-    np.testing.assert_allclose(
-        written.direction, cast(list[float], image_geometry["direction"]), atol=1e-6,
-    )
-
-
 def test_map_descriptor_preserves_oblique_direction_through_crop(tmp_path: Path) -> None:
     angle = np.pi / 6
     direction = (
@@ -242,7 +194,8 @@ def test_map_descriptor_preserves_oblique_direction_through_crop(tmp_path: Path)
         image_path=image_path, mask_path=mask_path, output_dir=tmp_path / "unchanged",
         params=_params(image_types={"Original": {}}, setting={}), voxel=True,
     )
-    assert {entry["coordinate_space"] for entry in _scalar_fields(unchanged)} == {"image_voxel"}
+    assert {(entry["coordinate_space"], entry.get("grid_of"))
+            for entry in _scalar_fields(unchanged)} == {("image_voxel", "image_path")}
 
     params = _params(
         image_types={"Original": {}},
@@ -255,12 +208,23 @@ def test_map_descriptor_preserves_oblique_direction_through_crop(tmp_path: Path)
     image_geometry, source_geometry = _geometry(cropped)
     source_direction = cast(list[float], source_geometry["direction"])
     assert abs(source_direction[1]) > 0.4
+    assert source_geometry["shape"] == [10, 11, 12]
     assert image_geometry["shape"] != source_geometry["shape"]
     np.testing.assert_allclose(
         cast(list[float], image_geometry["direction"]), source_direction, atol=1e-12,
     )
     assert {(entry["coordinate_space"], entry.get("grid_of"))
             for entry in _scalar_fields(cropped)} == {("image_physical", None)}
+    written = read_image(next(iter(_maps(cropped).values())))
+    np.testing.assert_allclose(
+        written.spacing, cast(list[float], image_geometry["spacing"]), rtol=0, atol=1e-6,
+    )
+    np.testing.assert_allclose(
+        written.origin, cast(list[float], image_geometry["origin"]), rtol=0, atol=1e-5,
+    )
+    np.testing.assert_allclose(
+        written.direction, cast(list[float], image_geometry["direction"]), atol=1e-6,
+    )
 
 
 def test_force2d_override_distinguishes_absent_false_and_true() -> None:

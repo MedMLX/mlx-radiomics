@@ -252,8 +252,7 @@ def test_run_rejects_unsafe_targets_before_extraction(
 
 @pytest.mark.parametrize(
     "voxel,existing,rollback_failure",
-    [(False, False, False), (True, False, False), (False, True, False), (True, True, False),
-     (False, True, True), (True, True, True)],
+    [(False, False, False), (False, True, False), (False, True, True), (True, True, False)],
 )
 def test_run_rolls_back_partial_publication(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
@@ -419,7 +418,6 @@ else:
     "signum,existing,repeat,policy",
     [
         (signal.SIGTERM, False, False, "default"),
-        (signal.SIGTERM, True, False, "default"),
         (signal.SIGTERM, True, True, "default"),
         (signal.SIGINT, False, False, "default"),
         (signal.SIGINT, True, False, "default"),

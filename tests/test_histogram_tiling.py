@@ -20,9 +20,17 @@ def _reference(
     return result
 
 
-@pytest.mark.parametrize("width", [0, 1, 4095, 4096, 4097, 8193])
-@pytest.mark.parametrize("ng", [1, 7, 32, 33])
-@pytest.mark.parametrize("columns", [None, 40])
+@pytest.mark.parametrize("width,ng,columns", [
+    (0, 7, None),
+    (1, 7, None),
+    (4095, 32, None),
+    (4096, 32, None),
+    (4097, 1, None),
+    (4097, 7, 40),
+    (4097, 32, 40),
+    (4097, 33, None),
+    (8193, 32, None),
+])
 def test_histogram_rows_tiles_and_tail(width: int, ng: int, columns: int | None) -> None:
     """Compare both dispatch regimes, including row boundaries and partial tiles.
 
@@ -46,6 +54,14 @@ def test_histogram_rows_tiles_and_tail(width: int, ng: int, columns: int | None)
         assert result.dtype == mx.uint32
         actual = np.asarray(result, dtype=np.uint32)
         np.testing.assert_array_equal(actual, expected)
+
+
+@pytest.mark.parametrize("method", ["mlx", "metal"])
+@pytest.mark.parametrize("shape", [(0, 0), (0, 5)])
+def test_empty_batch_histogram_inputs_are_empty(method: str, shape: tuple[int, int]) -> None:
+    pairs = mx.zeros(shape, dtype=mx.int32)
+    result = histogram(pairs, pairs, pairs > 0, 3, method=method)
+    assert result.dtype == mx.uint32 and result.shape == (0, 3, 3)
 
 
 def test_hot_bin_histogram_does_not_narrow_integer_counts() -> None:
