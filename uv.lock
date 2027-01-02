@@ -12,7 +12,10 @@ required-markers = [
 ]
 
 [manifest]
-constraints = [{ name = "filelock", specifier = ">=4.3.0" }]
+constraints = [
+    { name = "filelock", specifier = ">=4.3.0" },
+    { name = "pillow", specifier = ">=13.1.0,<14" },
+]
 
 [[package]]
 name = "anyio"
@@ -435,17 +438,17 @@ wheels = [
 
 [[package]]
 name = "pillow"
-version = "13.0.0"
+version = "13.1.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/ce/a4/9cc30690a394a8305e8be4c9036aa16d0dfddadd09079860b582f562496d/pillow-13.0.0.tar.gz", hash = "sha256:cdcd1ba258178f7356d74170c9a81ba4eab6a5d55748bc402a5a2a6fe6be3510", size = 47058631, upload-time = "2026-10-16T22:18:09.718Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/4a/ad/643c34dbd35d4a5e2b4959322b17e7d0f2764aeafc8d878a6b6fc8fc3dd2/pillow-13.1.0.tar.gz", hash = "sha256:ba101764ecbd9860f944a0ef1ae0641c253d657d2a6a7dec971a155dd745192f", size = 47361803, upload-time = "2027-01-02T09:49:29.43Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/82/e2/9132d38df320e8099e2642d9fa538f18a7dfebf68a875a31725dc2a115aa/pillow-13.0.0-cp313-cp313-ios_13_0_arm64_iphoneos.whl", hash = "sha256:e98b4f91f99b24b1da72e10621ba181f7281922384a7403094debb4199de6c00", size = 4190620, upload-time = "2026-10-16T22:16:02.527Z" },
-    { url = "https://files.pythonhosted.org/packages/cb/be/436dac0996876f65ef1916ffb711c5ef4af2ebc57414b6f16642e07f6b47/pillow-13.0.0-cp313-cp313-ios_13_0_arm64_iphonesimulator.whl", hash = "sha256:34fb3db1149c879343861831728c243c432d4a5afc8f1878ca7612ef8de2a033", size = 4290286, upload-time = "2026-10-16T22:16:04.861Z" },
-    { url = "https://files.pythonhosted.org/packages/98/c8/ccede3dcc4f274b80fb49199eed1ef34ba05566c8b71976b9d1f111da2e3/pillow-13.0.0-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:f11a3c1358bb3c68012a7b1f41b223c3db9f7bfde90b481df028cfe1c3363313", size = 4852187, upload-time = "2026-10-16T22:16:10.693Z" },
-    { url = "https://files.pythonhosted.org/packages/8e/45/fbad9c7f5e2f1745c373a434d46072bc84eddfefaa28b852425ac957fda6/pillow-13.0.0-cp314-cp314-ios_13_0_arm64_iphoneos.whl", hash = "sha256:44629d4498c9cb6b2051806155f22141df0d8a929c56134b166655232dfb2f8c", size = 4190721, upload-time = "2026-10-16T22:16:27.524Z" },
-    { url = "https://files.pythonhosted.org/packages/a2/bf/2074902a259a90692c5dbf132885d21671644cbbd3f690047516243a55db/pillow-13.0.0-cp314-cp314-ios_13_0_arm64_iphonesimulator.whl", hash = "sha256:bf97ba1b5542050e9b0c74e632323b6d8136cc99d64e193abebee22fe6013c76", size = 4290236, upload-time = "2026-10-16T22:16:29.562Z" },
-    { url = "https://files.pythonhosted.org/packages/b5/f4/0bf6f1ac9ba7ee2ffe9914aeb410a1035a0c1a3c42f122388d7fc950bc4b/pillow-13.0.0-cp314-cp314-macosx_11_0_arm64.whl", hash = "sha256:d9b0a2bee3f3e03e9f29057aedb807dbf1e1d96ee1b9d0f422d9db6c8583271d", size = 4852269, upload-time = "2026-10-16T22:16:35.102Z" },
-    { url = "https://files.pythonhosted.org/packages/21/50/7e949959a56b5559c78ef172b70fc6025706acb289f3f648a15329e4fa6f/pillow-13.0.0-cp314-cp314t-macosx_11_0_arm64.whl", hash = "sha256:67871a13cf47275201553b536c025da777f997fa562a19eb798af4ad4b97c18f", size = 4857276, upload-time = "2026-10-16T22:16:53.399Z" },
+    { url = "https://files.pythonhosted.org/packages/6f/c3/3d271e69bee9f24acd774d3b6934382251a9d502b052b0ad2a342c367101/pillow-13.1.0-cp313-cp313-ios_13_0_arm64_iphoneos.whl", hash = "sha256:b931b91fec075d4477f8b43116785e7beaf03343e6ba774c7a017b69f88ca252", size = 4230769, upload-time = "2027-01-02T09:47:51.878Z" },
+    { url = "https://files.pythonhosted.org/packages/4e/54/82b9955ccba907b47763105d1b33aa7a75fae33a011ec7b9bfdd5d8b21ce/pillow-13.1.0-cp313-cp313-ios_13_0_arm64_iphonesimulator.whl", hash = "sha256:33feb35fd87358c2c64dd73e0684d76d471f2235d2152399cb6aae13159e79f5", size = 4331087, upload-time = "2027-01-02T09:47:53.237Z" },
+    { url = "https://files.pythonhosted.org/packages/bb/1f/93924603b00c1d63d854c47f67d1dcd5d483369a6040c0bbc5f61663e560/pillow-13.1.0-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:7359afc9d7a5bd18f36c15388b74650bb07e854d75ea392ab734de83729af5f2", size = 5049828, upload-time = "2027-01-02T09:47:57.956Z" },
+    { url = "https://files.pythonhosted.org/packages/61/4f/c925f527834eb25c3ac2151b48ffd6ebe70867a124dbfc6d0497365ec0c6/pillow-13.1.0-cp314-cp314-ios_13_0_arm64_iphoneos.whl", hash = "sha256:e91a8e2086ab427c420b7d336ccc9284cd82d6cf21e0666172cba12c75a15fa7", size = 4230828, upload-time = "2027-01-02T09:48:14.46Z" },
+    { url = "https://files.pythonhosted.org/packages/9d/8e/21d62a887dd867159ebe4d16f6b1c16838144dd91de6c1dcec59b8fd5333/pillow-13.1.0-cp314-cp314-ios_13_0_arm64_iphonesimulator.whl", hash = "sha256:923aabedd3f5d03684652c0e0abc4e2048637cc4e780302ef4209dc602d2f45e", size = 4331138, upload-time = "2027-01-02T09:48:16.026Z" },
+    { url = "https://files.pythonhosted.org/packages/2d/79/596fcfb0a8f4c419095e07c5d9eb31e1fa1ec8f5a50ccf39560eb764952a/pillow-13.1.0-cp314-cp314-macosx_11_0_arm64.whl", hash = "sha256:a1cae3605d1a8df102ec1485962e4779c4f940aec297f5687239729bef7d8d4d", size = 5049841, upload-time = "2027-01-02T09:48:20.23Z" },
+    { url = "https://files.pythonhosted.org/packages/91/4d/5ea6368d2064e11eca339bd9ac89e8ffca7387f13c463aafcc355c3a3907/pillow-13.1.0-cp314-cp314t-macosx_11_0_arm64.whl", hash = "sha256:0eeaa8f392bd6a9d15310f00a9adcda00677c06d2f783ab577f2dbeff3d3e264", size = 5054940, upload-time = "2027-01-02T09:48:33.729Z" },
 ]
 
 [[package]]
